@@ -25,7 +25,7 @@ const broadPlayer=manifest.content_scripts.find(x=>x.js.includes('player.js'));
 assert.ok(broadPlayer?.matches.includes('https://*.hunet.co.kr/*'));
 assert.ok(broadPlayer?.exclude_matches.includes('https://*.hunet.co.kr/Home/*'));
 assert.ok(broadPlayer.js.includes('core.js'));
-assert.equal(manifest.version,'0.2.10');
+assert.equal(manifest.version,'0.2.9');
 assert.deepEqual(manifest.host_permissions,['https://*.hunet.co.kr/*']);
 assert.ok(manifest.permissions.includes('downloads'));
 // Accept new video player paths and even new Hunet subdomains.
