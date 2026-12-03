@@ -84,15 +84,16 @@ test('every manual/automatic scan reloads only the list; no 10-minute quiet wait
   assert.deepEqual(reloadCalls, [11, 11]);
   assert.equal(clickCalls.length, 0);
 
-  // Change to active mode with 30-second monitoring.
+  // The interval button starts an automatic check without waiting for its alarm.
   room = null;
-  response = await send({ type: 'SET_SETTINGS', enabled: true, dryRun: false, intervalMinutes: 0.5 });
+  response = await send({ type: 'SET_SETTINGS', enabled: true, dryRun: false, intervalMinutes: 0.5, startNow: true });
   assert.equal(response.ok, true);
-  listeners.onAlarm({ name: 'gg-classroom-monitor' });
   await until(() => data.state.stage === 'WAIT_CLASSROOM');
   assert.equal(clickCalls.length, 1, 'no 10-minute absence hold');
   assert.equal(clickCalls[0], '강좌 A');
   assert.deepEqual(reloadCalls, [11, 11, 11]);
+  assert.ok(data.state.lastAutomaticCheckedAt);
+  assert.equal(alarms.get('gg-classroom-monitor').periodInMinutes, 0.5);
 
   // Still 0%, cannot click second course or repeatedly click same course.
   const previousCheck = data.state.checkedAt;

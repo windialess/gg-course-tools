@@ -170,7 +170,8 @@ async function applySettings({ enabled, intervalMinutes, dryRun, resumeIncomplet
     }
   }
   const res = await request('SET_SETTINGS', {
-    enabled: nextEnabled, dryRun: nextDryRun, intervalMinutes: nextInterval, resumeIncomplete: nextResume, autoContinue:nextContinue
+    enabled: nextEnabled, dryRun: nextDryRun, intervalMinutes: nextInterval, resumeIncomplete: nextResume, autoContinue:nextContinue,
+    startNow: enabled === true && intervalMinutes !== undefined
   });
   if (!res?.ok) $('error').textContent = res?.error || '설정 저장 실패';
   await refresh();

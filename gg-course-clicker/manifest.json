@@ -3,7 +3,7 @@
   "name": "GG 학습 클리커 (테스트 버전)",
   "short_name": "GG 클리커",
   "description": "학습목록 감시, 완료 후 다음 강좌 연결, 설문 안내 확인 및 일일 한도 건너뛰기를 지원합니다.",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "minimum_chrome_version": "120",
   "permissions": [
     "alarms",

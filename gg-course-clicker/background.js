@@ -636,17 +636,21 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         autoContinue: Boolean(message.autoContinue ?? settings.autoContinue),
         intervalMinutes: validInterval(message.intervalMinutes ?? settings.intervalMinutes)
       };
+      const starting = next.enabled && !settings.enabled;
+      const changingInterval = next.enabled && settings.intervalMinutes !== next.intervalMinutes;
+      const startNow = message.startNow === true && (starting || changingInterval);
       // Apply before saving: denied permissions must not appear as working mode.
       await syncPopupPolicy(next);
       await chrome.storage.local.set({ settings: next });
-      if (next.enabled && !settings.enabled) {
-        await setStatus(state, 'READY', `자동 감시가 켜졌습니다. ${intervalLabel(next.intervalMinutes)} 간격으로 확인합니다.`);
-      } else if (next.enabled && settings.intervalMinutes !== next.intervalMinutes) {
-        await setStatus(state, 'READY', `감시 주기를 ${intervalLabel(next.intervalMinutes)}으로 변경했습니다.`);
+      if (starting || changingInterval) {
+        const interval = intervalLabel(next.intervalMinutes);
+        const detail = startNow ? `첫 검사를 시작합니다. 이후 ${interval} 간격으로 확인합니다.` : `자동 감시를 ${interval} 간격으로 예약했습니다.`;
+        await setStatus(state, 'READY', detail);
       } else if (!next.enabled) {
         await setStatus(state, 'OFF', '자동 감시가 꺼졌습니다.');
       }
       await syncAlarm();
+      if (startNow) void scan();
       return { ok: true };
     }
     if (message?.type === 'PREVIEW') {

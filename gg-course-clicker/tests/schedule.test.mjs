@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 test('30-second, 3-, 5- and 10-minute schedules are mutually exclusive and keep dry-run on', async () => {
   const alarms = new Map();
   const listeners = {};
+  let tabQueries = 0;
   const data = { settings: { enabled: true, dryRun: true }, state: {} }; // v0.2 saved settings
   alarms.set('gg-check-every-ten-minutes', { name: 'gg-check-every-ten-minutes', periodInMinutes: 10 });
   const makeEvent = name => ({ addListener(callback) { listeners[name] = callback; } });
@@ -19,7 +20,12 @@ test('30-second, 3-, 5- and 10-minute schedules are mutually exclusive and keep 
       create: async (n, params) => { alarms.set(n, { name: n, ...params, scheduledTime: Date.now() + params.delayInMinutes * 60000 }); },
       onAlarm: makeEvent('onAlarm')
     },
-    tabs: { query: async () => [], onCreated: makeEvent('onCreated'), onUpdated: makeEvent('onUpdated'), onRemoved: makeEvent('onRemoved') },
+    tabs: {
+      query: async () => { tabQueries++; return []; },
+      onCreated: makeEvent('onCreated'),
+      onUpdated: makeEvent('onUpdated'),
+      onRemoved: makeEvent('onRemoved')
+    },
     runtime: { onInstalled: makeEvent('onInstalled'), onStartup: makeEvent('onStartup'), onMessage: makeEvent('onMessage') }
   };
   await import('../background.js');
@@ -67,4 +73,27 @@ test('30-second, 3-, 5- and 10-minute schedules are mutually exclusive and keep 
   const stop = await send({ type: 'SET_SETTINGS', enabled: false, dryRun: true, intervalMinutes: 10 });
   assert.equal(stop.ok, true);
   assert.equal(alarms.size, 0);
+
+  const selectInterval = intervalMinutes => send({
+    type: 'SET_SETTINGS', enabled: true, dryRun: true, intervalMinutes, startNow: true
+  });
+  const finishFirstCheck = () => new Promise(resolve => setImmediate(resolve));
+
+  const queriesBeforeStart = tabQueries;
+  assert.equal((await selectInterval(10)).ok, true);
+  await finishFirstCheck();
+  assert.equal(tabQueries, queriesBeforeStart + 1);
+  assert.equal(data.state.stage, 'NEED_LIST');
+  assert.ok(data.state.lastAutomaticCheckedAt);
+  assert.equal(data.settings.dryRun, true);
+
+  assert.equal((await selectInterval(10)).ok, true);
+  await finishFirstCheck();
+  assert.equal(tabQueries, queriesBeforeStart + 1, 'selecting the active interval does not repeat the first check');
+
+  assert.equal((await selectInterval(3)).ok, true);
+  await finishFirstCheck();
+  assert.equal(tabQueries, queriesBeforeStart + 2);
+  assert.equal(alarms.size, 1);
+  assert.equal(alarms.get('gg-classroom-monitor').periodInMinutes, 3);
 });
