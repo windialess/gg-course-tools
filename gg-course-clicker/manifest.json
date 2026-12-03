@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "GG 학습 클리커 (테스트 버전)",
+  "short_name": "GG 클리커",
+  "description": "학습목록 감시, 완료 후 다음 강좌 연결, 설문 안내 확인 및 일일 한도 건너뛰기를 지원합니다.",
+  "version": "0.19.0",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "alarms",
+    "storage",
+    "scripting",
+    "contentSettings",
+    "debugger"
+  ],
+  "host_permissions": [
+    "https://edu.gg.go.kr/*",
+    "https://study.hunet.co.kr/*",
+    "https://smartlearning.hunet.co.kr/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "GG 학습 클리커",
+    "default_popup": "popup.html"
+  }
+}

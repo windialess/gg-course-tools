@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GG 학습 클리커</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><h1>GG 학습 클리커</h1><span class="pill">MVP 0.19</span></header>
+    <p class="subtitle">학습창 중복 실행 방지 · 0~99% 강좌 자동 선택</p>
+    <section class="settings">
+      <div class="monitor-actions" role="group" aria-label="자동 감시 주기 선택">
+        <button type="button" id="mode10" class="mode-button">10분 자동 감시</button>
+        <button type="button" id="mode5" class="mode-button">5분 자동 감시</button>
+        <button type="button" id="mode3" class="mode-button">3분 자동 감시</button>
+        <button type="button" id="mode30" class="mode-button">30초 자동 감시</button>
+      </div>
+      <button type="button" id="stopMonitor" class="stop-button">자동 감시 중지</button>
+      <p class="hint">여러 주기는 동시에 실행되지 않습니다. 주기를 바꾸면 다음 검사 예약이 새로 시작됩니다.</p>
+      <label class="switchline"><span>테스트 모드 (클릭 금지)</span><input type="checkbox" id="dryRun" checked /></label>
+      <label class="switchline"><span>0~99% 강좌 자동 선택 + 일일 한도 건너뛰기</span><input type="checkbox" id="resumeIncomplete" checked /></label>
+      <label class="switchline"><span>설문 안내 확인 + 다음 강좌 계속 진행</span><input type="checkbox" id="autoContinue" checked /></label>
+    </section>
+    <section class="schedule">
+      <div class="sectionline"><h2>자동 감시 일정</h2><span id="monitorState" class="pill">꺼짐</span></div>
+      <dl class="schedule-grid">
+        <div><dt>마지막 자동 검사</dt><dd id="lastAutoCheck">기록 없음</dd></div>
+        <div><dt>마지막 목록 새로고침</dt><dd id="lastListReload">기록 없음</dd></div>
+        <div><dt>다음 자동 검사</dt><dd id="nextAutoCheck">감시 꺼짐</dd></div>
+        <div><dt>다음 검사까지</dt><dd id="countdown">—</dd></div>
+      </dl>
+    </section>
+    <section class="status">
+      <div class="sectionline"><h2>현재 상태</h2><span id="stamp"></span></div>
+      <p id="stage" class="stage">불러오는 중</p>
+      <p id="detail" class="detail"></p>
+      <p id="blockers" class="detail"></p>
+      <p id="lastScanResult" class="detail"></p>
+      <p id="dailyExclusions" class="detail"></p>
+      <p id="continuationInfo" class="detail"></p>
+      <p id="classroom" class="detail"></p>
+      <p id="active" class="detail"></p>
+      <p id="clickDiagnostic" class="detail"></p>
+      <p id="popupPolicy" class="detail"></p>
+    </section>
+    <div class="actions"><button id="preview">지금 검사 (클릭 없음)</button><button id="reset" class="secondary">자동 추적 초기화</button></div>
+    <button type="button" id="tryOnce" class="stop-button">학습하기 1회 실행 시험</button>
+    <button type="button" id="retryFailed" class="stop-button">지금 다시 시도</button>
+    <button type="button" id="exportDiagnostic" class="secondary">진단 파일 저장</button>
+    <p class="hint">실제 실행 모드에서는 학습목록 사이트(edu.gg.go.kr)의 팝업만 허용합니다. 감시 중지 또는 테스트 모드로 바꾸면 이 확장 프로그램이 추가한 허용 규칙을 해제합니다. 추가 권한 안내가 나오면 허용해야 적용됩니다.</p>
+    <p class="hint">감시 켜짐 + 테스트 모드 해제 상태에서만 동작합니다. 첫 번째 팝업이 이미 열려 있어도 기존 팝업은 조작하지 않습니다. 실행 후 6초 동안 새 창 또는 기존 창 변경을 감시합니다.</p>
+    <p class="note">실제 강의실이 열려 있으면 다음 강좌를 클릭하지 않습니다. 선택한 기능에 따라 정확한 한도 경고의 창 종료와 설문 안내 확인만 처리합니다. 과정 홈은 진도율 읽기만 하며, 설문 창·타이머·진도 기록은 변경하지 않습니다.</p>
+    <p class="error" id="error" role="alert"></p>
+  </main>
+</body>
+</html>

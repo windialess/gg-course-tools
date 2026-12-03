@@ -1,0 +1,92 @@
+{
+  "manifest_version": 3,
+  "name": "차시 이동 타이머",
+  "version": "0.2.9",
+  "description": "실제 학습 제한 경고 시 해당 강좌만 중지, 과정별 날짜 차단과 진단 강화",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://*.hunet.co.kr/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "차시 이동 타이머 · 중지",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://study.hunet.co.kr/*"
+      ],
+      "js": [
+        "resume-confirm.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://smartlearning.hunet.co.kr/Home/Index_9242.aspx*"
+      ],
+      "js": [
+        "new-window.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://smartlearning.hunet.co.kr/Home/Index_9242.aspx*"
+      ],
+      "js": [
+        "core.js",
+        "home.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.hunet.co.kr/*"
+      ],
+      "js": [
+        "core.js",
+        "player.js"
+      ],
+      "run_at": "document_idle",
+      "exclude_matches": [
+        "https://*.hunet.co.kr/Home/*",
+        "https://*.hunet.co.kr/home/*"
+      ]
+    },
+    {
+      "matches": [
+        "https://*.hunet.co.kr/*"
+      ],
+      "js": [
+        "quota-alert.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*.hunet.co.kr/*"
+      ],
+      "js": [
+        "core.js",
+        "quota-monitor.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}
