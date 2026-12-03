@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "차시 이동 타이머",
-  "version": "0.2.9",
-  "description": "실제 학습 제한 경고 시 해당 강좌만 중지, 과정별 날짜 차단과 진단 강화",
+  "version": "0.2.10",
+  "description": "휴넷 과정 홈에서 시작 버튼을 누르면 선택한 차시부터 타이머를 실행합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
     "storage",

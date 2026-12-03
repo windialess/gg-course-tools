@@ -7,7 +7,7 @@
     :host { all:initial; position:fixed; left:18px; top:50%; transform:translateY(-50%); max-height:calc(100vh - 36px); overflow:auto; z-index:2147483647; }
     section {width:min(300px, calc(100vw - 80px));padding:20px;background:#fff;color:#182133;border:1px solid #dce1e8;border-radius:16px;box-shadow:0 8px 32px #15233930;font:14px/1.5 -apple-system,sans-serif}
     h2{margin:0 0 8px;font-size:18px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} .actions #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default} .actions{display:flex;gap:8px}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><h2>차시 이동 타이머 <small class="small">v0.2.9</small></h2>
+    </style><section aria-label="차시 이동 타이머"><h2>차시 이동 타이머 <small class="small">v0.2.10</small></h2>
     <p class="small">기준시간 + 10초 후 다음 차시로 이동합니다.</p>
     <label for="lesson">시작 차시</label><select id="lesson"></select>
     <div class="actions"><button id="start">선택 차시부터 시작</button><button id="stop">중지</button></div>
@@ -26,7 +26,6 @@
   let connected = false;
   let invalidated = false;
   let polling = false;
-  let autoStartAttempted = false;
   let dailyBlocked = false;
   let optionsKey = '';
   const snapshot = () => LessonCore.scan(document);
@@ -113,12 +112,10 @@
   });
   start.addEventListener('click', async event => {
     if (!event.isTrusted) return;
-    autoStartAttempted = true;
     await startSelected();
   });
   stop.addEventListener('click', async event => {
     if (!event.isTrusted) return;
-    autoStartAttempted = true;
     try {const reply = await chrome.runtime.sendMessage({type:'STOP'}); state=reply.state; localError='';}
     catch {localError='확장 프로그램을 꺼서 중지해 주세요.';}
     render();
@@ -142,19 +139,6 @@
       dailyBlocked = !!reply.dailyBlocked;
       connected = true;
       connectionError = '';
-      render();
-      if (!autoStartAttempted) {
-        autoStartAttempted = true;
-        const data = snapshot();
-        // Retry an error only once on a newly opened home document. Preserve
-        // explicit user stops, active timers and completed runs in this course.
-        const userStopped = state?.stopReason === 'user' || state?.message === '사용자가 중지했습니다.';
-        const previousError = state?.phase === 'stopped' && !userStopped;
-        const anotherCourse = state && state.fingerprint !== data.fingerprint;
-        if (!dailyBlocked && (!state || (!LessonCore.active(state) && (anotherCourse || previousError))) && select.options.length) {
-          await startSelected();
-        }
-      }
     } catch (error) {
       connected = false;
       if (/extension context invalidated/i.test(error?.message || '')) {
