@@ -10,7 +10,7 @@ export async function readPopupPolicy() {
 }
 
 export async function syncPopupPolicy(settings) {
-  if (!settings.enabled || settings.dryRun) {
+  if (!settings.enabled) {
     if (chrome.contentSettings?.popups) await chrome.contentSettings.popups.clear({ scope: 'regular' });
     return;
   }

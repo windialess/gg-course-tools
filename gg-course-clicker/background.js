@@ -15,10 +15,10 @@ const INTERVALS = [0.5, 3, 5, 10];
 const validInterval = value => INTERVALS.includes(Number(value)) ? Number(value) : 10;
 const intervalLabel = value => value === 0.5 ? '30초' : `${value}분`;
 const RESUME_POLICY_VERSION = 1;
-const INITIAL_SETTINGS = { enabled: false, dryRun: true, intervalMinutes: 10, resumeIncomplete: true, resumePolicyVersion: RESUME_POLICY_VERSION, autoContinue: true };
+const INITIAL_SETTINGS = { enabled: false, intervalMinutes: 10, resumeIncomplete: true, resumePolicyVersion: RESUME_POLICY_VERSION, autoContinue: true };
 const INITIAL_STATE = {
   stage: 'OFF',
-  detail: '기본값: 자동 감시 꺼짐, 테스트 모드',
+  detail: '자동 감시가 꺼져 있습니다. 감시 주기를 선택해 주세요.',
   checkedAt: null,
   lastAutomaticCheckedAt: null,
   lastManualCheckedAt: null,
@@ -59,7 +59,7 @@ async function quotaError(error) {
 }
 
 async function syncQuotaWatch(settings) {
-  const watch = settings.enabled && !settings.dryRun && (settings.resumeIncomplete || settings.autoContinue);
+  const watch = settings.enabled && (settings.resumeIncomplete || settings.autoContinue);
   await quotaWatcher.configure(watch);
   if (!watch) return;
   const state = scanningState || (await getData()).state;
@@ -77,7 +77,7 @@ function matchOpenCourse(player, tabs, courses) {
 }
 
 async function watchOpenCourses(settings, state, tabs) {
-  if (!settings.enabled || settings.dryRun || !(settings.resumeIncomplete || settings.autoContinue)) return;
+  if (!settings.enabled || !(settings.resumeIncomplete || settings.autoContinue)) return;
   const players = tabs.filter(tab => isClassroomUrl(tab.pendingUrl || tab.url) && !quotaClosing.has(tab.id));
   if (players.length === 1) {
     const player = players[0];
@@ -106,7 +106,7 @@ async function watchOpenCourses(settings, state, tabs) {
 
 async function handleSurveyNotice({tabId,accept}) {
   const { settings } = await getData();
-  if (!settings.enabled || settings.dryRun || !settings.autoContinue) return;
+  if (!settings.enabled || !settings.autoContinue) return;
   const tab = await chrome.tabs.get(tabId);
   if (!isCourseHomeUrl(tab.url)) return;
   let accepted = false;
@@ -155,7 +155,7 @@ async function handleDailyLimit({ tabId, binding, accept }) {
   const data = await getData();
   const state = scanningState || data.state;
   const active = state.activeCourse;
-  if (!data.settings.enabled || data.settings.dryRun || !data.settings.resumeIncomplete ||
+  if (!data.settings.enabled || !data.settings.resumeIncomplete ||
       !active || active.name !== binding.name || active.clickedAt !== binding.clickedAt) return;
   const tab = await chrome.tabs.get(tabId);
   if (!isClassroomUrl(tab.pendingUrl || tab.url)) return;
@@ -193,7 +193,11 @@ async function handleDailyLimit({ tabId, binding, accept }) {
 
 async function getData() {
   const data = await chrome.storage.local.get(['settings', 'state']);
-  const settings = { ...INITIAL_SETTINGS, ...(data.settings || {}), intervalMinutes: validInterval(data.settings?.intervalMinutes) };
+  const { dryRun: legacyPreview, ...savedSettings } = data.settings ?? {};
+  const settings = { ...INITIAL_SETTINGS, ...savedSettings, intervalMinutes: validInterval(savedSettings.intervalMinutes) };
+  // A previous preview schedule must not start clicking after an update.
+  const migratedPreview = legacyPreview === true && settings.enabled;
+  if (migratedPreview) settings.enabled = false;
   // v0.11 stored false by default, silently excluding every partial course.
   // Upgrade once; a later explicit opt-out must survive worker restarts.
   if (data.settings?.resumePolicyVersion !== RESUME_POLICY_VERSION) {
@@ -202,7 +206,8 @@ async function getData() {
   }
   return {
     settings,
-    state: { ...INITIAL_STATE, ...(data.state || {}) }
+    state: { ...INITIAL_STATE, ...(data.state || {}) },
+    migratedPreview
   };
 }
 async function saveState(state) {
@@ -227,7 +232,7 @@ async function syncAlarm() {
   // Remove the previous 10-minute alarm after an in-place v0.2 upgrade.
   await chrome.alarms.clear(LEGACY_ALARM_NAME);
   const existing = await chrome.alarms.get(ALARM_NAME);
-  if (!settings.enabled || settings.dryRun || !settings.autoContinue) await chrome.alarms.clear(COMPLETION_ALARM);
+  if (!settings.enabled || !settings.autoContinue) await chrome.alarms.clear(COMPLETION_ALARM);
   if (!settings.enabled) {
     if (existing) await chrome.alarms.clear(ALARM_NAME);
     await syncPopupPolicy(settings);
@@ -296,7 +301,7 @@ async function withDeadline(operation, ms, message) {
 async function scheduleCompletionCheck(state, settings) {
   if (state.classroomTabIds.length || !state.activeCourse?.seenClassroom) return;
   state.activeCourse.absenceSince ??= now();
-  if (!settings.enabled || settings.dryRun || !settings.autoContinue) return;
+  if (!settings.enabled || !settings.autoContinue) return;
   if (!await chrome.alarms.get(COMPLETION_ALARM)) {
     await chrome.alarms.create(COMPLETION_ALARM, {delayInMinutes:0.5});
   }
@@ -341,7 +346,7 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
   let clickAttempted = false;
   try {
     const { settings, state } = await getData();
-    if (completionCheck && (!settings.enabled || settings.dryRun || !settings.autoContinue)) return {ok:false};
+    if (completionCheck && (!settings.enabled || !settings.autoContinue)) return {ok:false};
     scanningState = state;
     if (state.paused) {
       state.lastRecoveredPause = {at:now(),detail:state.detail || '이전 정지 기록'};
@@ -350,7 +355,6 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     }
     await saveState(state);
     if (!settings.enabled && !preview) return { ok: false, error: '자동 감시가 꺼져 있습니다.' };
-    if (manualOnce && settings.dryRun) return { ok: false, error: '테스트 모드를 해제해야 실제 클릭을 시도할 수 있습니다.' };
     if (preview || manualOnce) state.lastManualCheckedAt = now();
     else state.lastAutomaticCheckedAt = now();
     await syncQuotaWatch(settings);
@@ -465,7 +469,7 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
       return {ok:true};
     }
     const candidate = targets[0];
-    if (preview || !settings.enabled || settings.dryRun) {
+    if (preview || !settings.enabled) {
       await setStatus(state, 'PREVIEW', `새로고침 후 대상 확인: ${candidate.name} (${candidate.progress}%) — 실제 클릭 안 함`);
       return { ok: true };
     }
@@ -474,9 +478,9 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     // 단, 클릭 직전에 강의실을 재조회해 이미 실행 중인 학습과 충돌하지 않도록 합니다.
     const beforeClick = await tabSnapshot(state);
     if (await blockOnLearningWindows(state, [beforeClick], '클릭 직전 강의실 발견: 클릭 취소')) return { ok: true };
-    // The user may have stopped monitoring or enabled test mode during loading.
+    // Monitoring settings may have changed while the list was loading.
     const latest = await getData();
-    if (!latest.settings.enabled || latest.settings.dryRun || latest.settings.resumeIncomplete !== settings.resumeIncomplete || latest.settings.autoContinue !== settings.autoContinue) {
+    if (!latest.settings.enabled || latest.settings.resumeIncomplete !== settings.resumeIncomplete || latest.settings.autoContinue !== settings.autoContinue) {
       await setStatus(state, 'PREVIEW', '설정 변경으로 실제 클릭을 취소했습니다.');
       return { ok: true };
     }
@@ -555,7 +559,7 @@ async function observeClassroom(tabId, url) {
   state.lastClassroomSeenAt = now();
   if (state.activeCourse) { state.activeCourse.seenClassroom = true; state.activeCourse.absenceSince = null; }
   await saveState(state);
-  if (!data.settings.enabled || data.settings.dryRun) return;
+  if (!data.settings.enabled) return;
   await watchOpenCourses(data.settings, state, await chrome.tabs.query({}));
 }
 async function observeSiteTab(tabId,url) {
@@ -563,7 +567,7 @@ async function observeSiteTab(tabId,url) {
   if (postLessonKind(url)) return observeClassroomDeparture(tabId);
   if (!isCourseHomeUrl(url)) return;
   const { settings } = await getData();
-  if (!settings.enabled || settings.dryRun || !settings.autoContinue) return;
+  if (!settings.enabled || !settings.autoContinue) return;
   try {
     const tab = await chrome.tabs.get(tabId);
     if (isCourseHomeUrl(tab.pendingUrl || tab.url)) await quotaWatcher.watch(tab,SURVEY_HOME);
@@ -602,27 +606,28 @@ chrome.runtime.onStartup.addListener(() => { void initialize(); });
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   (async () => {
     if (message?.type === 'GET_STATUS') {
-      const data = await getData();
+      const {settings, state} = await getData();
       // Read-only status: neither Hunet tab nor timer is accessed by script.
       const [alarm, completion, allTabs] = await Promise.all([
         chrome.alarms.get(ALARM_NAME),
         chrome.alarms.get(COMPLETION_ALARM),
         chrome.tabs.query({})
       ]);
-      const trackedIds = new Set(data.state.classroomTabIds || []);
+      const trackedIds = new Set(state.classroomTabIds || []);
       const classrooms = allTabs.filter(tab => isTrackedClassroom(tab, trackedIds));
       const classroomCount = classrooms.length;
       const pendingPlayerCount = pendingLearningTabs(allTabs, classrooms.map(tab => tab.id)).length;
       const nextChecks = [alarm?.scheduledTime, completion?.scheduledTime].filter(Number.isFinite);
       return {
         ok: true,
-        ...data,
+        settings,
+        state,
         runtime: {
           classroomCount,
           pendingPlayerCount,
           learningTabs: describeLearningTabs(allTabs),
           popupSetting: await readPopupPolicy(),
-          nextAutomaticCheckAt: data.settings.enabled && nextChecks.length ? Math.min(...nextChecks) : null
+          nextAutomaticCheckAt: settings.enabled && nextChecks.length ? Math.min(...nextChecks) : null
         }
       };
     }
@@ -630,8 +635,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       const { settings, state } = await getData();
       const next = {
         resumePolicyVersion: RESUME_POLICY_VERSION,
-        enabled: Boolean(message.enabled),
-        dryRun: Boolean(message.dryRun),
+        enabled: Boolean(message.enabled ?? settings.enabled),
         resumeIncomplete: Boolean(message.resumeIncomplete ?? settings.resumeIncomplete),
         autoContinue: Boolean(message.autoContinue ?? settings.autoContinue),
         intervalMinutes: validInterval(message.intervalMinutes ?? settings.intervalMinutes)
@@ -678,12 +682,15 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
 
 async function initialize() {
   try {
-    const {settings,state} = await getData();
+    const {settings,state,migratedPreview} = await getData();
     await chrome.storage.local.set({ settings });
     if (state.paused) {
       state.lastRecoveredPause = {at:now(),detail:state.detail || '이전 정지 기록'};
       if (state.activeCourse && !state.activeCourse.seenClassroom) state.activeCourse.launchUnconfirmed = true;
       await setStatus(state, settings.enabled ? 'RETRY_PENDING' : 'OFF', '이전 정지 기록을 자동 해제했습니다. 다음 검사에서 현재 화면을 다시 확인합니다.');
+    }
+    if (migratedPreview) {
+      await setStatus(state, 'OFF', '이전 테스트 감시가 중지됐습니다. 자동 감시를 시작하려면 주기를 선택해 주세요.');
     }
     await syncAlarm();
   }

@@ -39,7 +39,7 @@ test('v0.11 diagnostic upgrades false and launches 12% from an all-partial list'
   assert.equal(h.data.settings.resumeIncomplete,true);
   assert.equal(h.data.settings.resumePolicyVersion,1);
   assert.equal(h.data.settings.enabled,true);
-  assert.equal(h.data.settings.dryRun,false);
+  assert.equal('dryRun' in h.data.settings,false);
   await h.send({type:'RUN_ONCE'});
   assert.deepEqual(h.attempts,['매너']);
   assert.equal(h.data.state.activeCourse.startProgress,12);
@@ -49,7 +49,7 @@ test('v0.11 diagnostic upgrades false and launches 12% from an all-partial list'
 
 test('explicit opt-out persists across startup and explains why partial courses are excluded',async()=>{
   const h=await harness('partial-optout',{courses:[row('진행 중',35)]});
-  await h.send({type:'SET_SETTINGS',enabled:true,dryRun:false,resumeIncomplete:false,intervalMinutes:3});
+  await h.send({type:'SET_SETTINGS',enabled:true,resumeIncomplete:false,intervalMinutes:3});
   await import('../background.js?recovery=optout-restart');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(h.data.settings.resumeIncomplete,false);
@@ -57,20 +57,22 @@ test('explicit opt-out persists across startup and explains why partial courses 
   assert.deepEqual(h.attempts,[]);
   assert.equal(h.data.state.stage,'NO_TARGET');
   assert.match(h.data.state.detail,/중간 진도 강좌 1개.*꺼져/);
-  await h.send({type:'SET_SETTINGS',enabled:true,dryRun:false,resumeIncomplete:true,intervalMinutes:3});
+  await h.send({type:'SET_SETTINGS',enabled:true,resumeIncomplete:true,intervalMinutes:3});
   await h.send({type:'RUN_ONCE'});
   assert.deepEqual(h.attempts,['진행 중']);
 });
 
-test('upgrade preserves test mode and daily exclusions when selecting partial courses',async()=>{
+test('upgrade stops preview scheduling and preserves daily exclusions',async()=>{
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date());
   const h=await harness('partial-excluded',{courses:[row('한도',12),row('이어서',6),row('완료',100)],
     settings:{dryRun:true},state:{dailyExclusions:[{name:'한도',date}]}});
-  assert.equal(h.data.settings.dryRun,true);
+  assert.equal(h.data.settings.enabled,false);
+  assert.equal(h.alarms.has('gg-classroom-monitor'),false);
+  assert.equal('dryRun' in h.data.settings,false);
   await h.send({type:'PREVIEW'});
   assert.deepEqual(h.attempts,[]);
   assert.match(h.data.state.detail,/이어서.*6%/);
-  await h.send({type:'SET_SETTINGS',enabled:true,dryRun:false,intervalMinutes:3});
+  await h.send({type:'SET_SETTINGS',enabled:true,intervalMinutes:3});
   await h.send({type:'RUN_ONCE'});
   assert.deepEqual(h.attempts,['이어서']);
 });

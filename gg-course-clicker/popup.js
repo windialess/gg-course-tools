@@ -11,7 +11,7 @@ function label(stage) {
     OFF: '자동 감시 꺼짐', READY: '감시 예약됨', CLASSROOM_OPEN: '강의실 실행 중 · 클릭 금지',
     NEED_LIST: '학습목록 확인 필요', UNKNOWN_LIST: '목록 인식 실패',
     ACTIVE_INCOMPLETE: '기존 강좌 완료 대기',
-    PREVIEW: '테스트 결과', CLICK_ATTEMPT: '클릭 실행 중', WAIT_CLASSROOM: '강의실 실행 대기',
+    PREVIEW: '목록 검사 결과', CLICK_ATTEMPT: '클릭 실행 중', WAIT_CLASSROOM: '강의실 실행 대기',
     NO_TARGET: '다음 검사에서 다시 확인', PAUSED: '자동 재확인 예정', CLICK_UNCONFIRMED: '창 실행 자동 재확인 예정',
     DAILY_LIMIT_SKIPPED: '일일 한도 강좌 · 오늘 제외', RETRY_PENDING:'자동 재확인 예정'
   })[stage] || stage;
@@ -66,14 +66,13 @@ async function refresh() {
     $('mode3').setAttribute('aria-pressed', String(settings.enabled && currentInterval === 3));
     $('mode5').setAttribute('aria-pressed', String(settings.enabled && currentInterval === 5));
     $('stopMonitor').disabled = !settings.enabled;
-    $('dryRun').checked = settings.dryRun;
     $('resumeIncomplete').checked = Boolean(settings.resumeIncomplete);
     $('autoContinue').checked = Boolean(settings.autoContinue);
     updating = false;
     monitoring = settings.enabled;
     nextCheckAt = runtime.nextAutomaticCheckAt || null;
 
-    $('monitorState').textContent = monitoring ? `${currentInterval === 0.5 ? '30초' : `${currentInterval}분`} · ${settings.dryRun ? '테스트' : '감시 중'}` : '꺼짐';
+    $('monitorState').textContent = monitoring ? `${currentInterval === 0.5 ? '30초' : `${currentInterval}분`} · 감시 중` : '꺼짐';
     $('lastAutoCheck').textContent = state.lastAutomaticCheckedAt ? formatTime(state.lastAutomaticCheckedAt) : '아직 실행 기록 없음';
     $('lastListReload').textContent = state.lastListReloadAt ? formatTime(state.lastListReloadAt) : '아직 실행 기록 없음';
     $('nextAutoCheck').textContent = monitoring ? (nextCheckAt ? `${formatTime(nextCheckAt)} 예정` : '예약 확인 중') : '자동 감시 꺼짐';
@@ -83,7 +82,6 @@ async function refresh() {
     $('detail').textContent = state.detail || '';
     const blockingConditions = [];
     if (!settings.enabled) blockingConditions.push('자동 감시 꺼짐');
-    if (settings.dryRun) blockingConditions.push('테스트 모드');
     if (Number(runtime.classroomCount) > 0) blockingConditions.push('실제 강의실 열림');
     if (Number(runtime.pendingPlayerCount) > 0) blockingConditions.push('학습창 주소 로딩 중');
     $('blockers').textContent = blockingConditions.length
@@ -120,8 +118,8 @@ async function refresh() {
     $('clickDiagnostic').textContent = d
       ? `마지막 클릭 진단: ${formatTime(d.at)} · ${d.result}${d.control ? ` · ${d.control.tag}/${d.control.hrefType}/onclick ${d.control.inlineOnclick ? '있음' : '없음'}` : ''}`
       : '마지막 클릭 진단: 기록 없음';
-    $('tryOnce').disabled = !settings.enabled || settings.dryRun;
-    $('retryFailed').disabled = !settings.enabled || settings.dryRun;
+    $('tryOnce').disabled = !settings.enabled;
+    $('retryFailed').disabled = !settings.enabled;
     $('popupPolicy').textContent = `학습목록 팝업 설정: ${{allow:'허용', block:'차단', unavailable:'권한 확인 필요'}[runtime.popupSetting] || '확인 중'}`;
     diagnosticData = {
       version: chrome.runtime.getManifest().version,
@@ -150,31 +148,30 @@ async function refresh() {
   }
 }
 
-async function applySettings({ enabled, intervalMinutes, dryRun, resumeIncomplete, autoContinue } = {}) {
+async function applySettings({ enabled, intervalMinutes, resumeIncomplete, autoContinue } = {}) {
   if (updating) return;
-  const nextEnabled = enabled ?? monitoring;
-  const nextDryRun = dryRun ?? $('dryRun').checked;
-  const nextInterval = intervalMinutes ?? currentInterval;
-  const nextResume = resumeIncomplete ?? $('resumeIncomplete').checked;
-  const nextContinue = autoContinue ?? $('autoContinue').checked;
   if (resumeIncomplete === true && !confirm('중간 진도 강좌를 우선 실행하고, 정확한 일일 한도 경고가 뜬 창만 확인 후 닫아 오늘 제외합니다.\n강의실의 크롬 경고창을 감지하며 디버깅 안내가 표시될 수 있습니다. 이 기능을 켤까요?')) {
     await refresh();
     return;
   }
-  if (nextEnabled && !nextDryRun && (!monitoring || dryRun === false)) {
-    const answer = confirm('실제 학습하기 버튼 자동 클릭을 허용하시겠습니까?\n\n학습목록 사이트의 팝업을 허용하고 강의실이 없을 때만 클릭합니다. 기존 타이머는 조작하지 않습니다.');
+  if (enabled === true && !monitoring) {
+    const answer = confirm('자동 감시를 시작할까요? 열 수 있는 강좌를 확인해 실행합니다.');
     if (!answer) {
-      $('dryRun').checked = true;
       await refresh();
       return;
     }
   }
-  const res = await request('SET_SETTINGS', {
-    enabled: nextEnabled, dryRun: nextDryRun, intervalMinutes: nextInterval, resumeIncomplete: nextResume, autoContinue:nextContinue,
-    startNow: enabled === true && intervalMinutes !== undefined
-  });
-  if (!res?.ok) $('error').textContent = res?.error || '설정 저장 실패';
-  await refresh();
+  $('error').textContent = '';
+  try {
+    const res = await request('SET_SETTINGS', {
+      enabled, intervalMinutes, resumeIncomplete, autoContinue,
+      startNow: enabled === true && intervalMinutes !== undefined
+    });
+    if (!res?.ok) $('error').textContent = res?.error || '설정 저장 실패';
+    await refresh();
+  } catch (error) {
+    $('error').textContent = error.message;
+  }
 }
 
 $('mode10').addEventListener('click', () => { void applySettings({ enabled: true, intervalMinutes: 10 }); });
@@ -182,7 +179,6 @@ $('mode30').addEventListener('click', () => { void applySettings({ enabled: true
 $('mode3').addEventListener('click', () => { void applySettings({ enabled: true, intervalMinutes: 3 }); });
 $('mode5').addEventListener('click', () => { void applySettings({ enabled: true, intervalMinutes: 5 }); });
 $('stopMonitor').addEventListener('click', () => { void applySettings({ enabled: false }); });
-$('dryRun').addEventListener('change', () => { void applySettings({ dryRun: $('dryRun').checked }); });
 $('resumeIncomplete').addEventListener('change', () => { void applySettings({ resumeIncomplete: $('resumeIncomplete').checked }); });
 $('autoContinue').addEventListener('change', () => { void applySettings({ autoContinue: $('autoContinue').checked }); });
 $('preview').addEventListener('click', async () => {

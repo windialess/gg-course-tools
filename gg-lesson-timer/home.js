@@ -6,15 +6,20 @@
   shadow.innerHTML = `<style>
     :host { all:initial; position:fixed; left:18px; top:50%; transform:translateY(-50%); max-height:calc(100vh - 36px); overflow:auto; z-index:2147483647; }
     section {width:min(300px, calc(100vw - 80px));padding:20px;background:#fff;color:#182133;border:1px solid #dce1e8;border-radius:16px;box-shadow:0 8px 32px #15233930;font:14px/1.5 -apple-system,sans-serif}
-    h2{margin:0 0 8px;font-size:18px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} .actions #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default} .actions{display:flex;gap:8px}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><h2>차시 이동 타이머 <small class="small">v0.2.9</small></h2>
-    <p class="small">기준시간 + 10초 후 다음 차시로 이동합니다.</p>
-    <label for="lesson">시작 차시</label><select id="lesson"></select>
-    <div class="actions"><button id="start">선택 차시부터 시작</button><button id="stop">중지</button></div>
+    h2{margin:0 0 8px;font-size:18px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
+    </style><section aria-label="차시 이동 타이머"><h2>차시 이동 타이머 <small class="small">v0.2.11</small></h2>
+    <p class="small"><strong>자동 시작 켜짐</strong> · 과정 홈을 열면 자동으로 시작을 시도합니다.</p>
+    <p id="status" role="status"></p>
+    <div id="manual-start" hidden>
+      <label for="lesson">수동으로 시작할 차시</label><select id="lesson"></select>
+      <button type="button" id="start" disabled>수동 시작</button>
+    </div>
+    <button type="button" id="stop" hidden disabled>중지</button>
     <button id="diagnostics" class="secondary">진단 파일 저장 (JSON)</button><p class="small" id="diag-status" role="status"></p>
-    <p id="status" role="status"></p><p class="small">과정 홈과 강의창을 열어 두세요. 중지는 타이머를 멈추며 재생 중인 영상은 그대로 둡니다.</p></section>`;
+    <p class="small">실행 중에는 과정 홈과 강의창을 열어 두세요.</p></section>`;
   document.documentElement.append(host);
   const select = shadow.querySelector('#lesson');
+  const manualStart = shadow.querySelector('#manual-start');
   const start = shadow.querySelector('#start');
   const stop = shadow.querySelector('#stop');
   const status = shadow.querySelector('#status');
@@ -27,6 +32,7 @@
   let invalidated = false;
   let polling = false;
   let autoStartAttempted = false;
+  let starting = false;
   let dailyBlocked = false;
   let optionsKey = '';
   const snapshot = () => LessonCore.scan(document);
@@ -50,9 +56,27 @@
       }
       const running = LessonCore.active(state);
       const sameCourse = !!state && state.fingerprint === data.fingerprint;
-      start.disabled = !connected || dailyBlocked || running || !available.length; select.disabled = !connected || running; stop.disabled = !connected || !running;
-      status.textContent = connectionError || localError || (dailyBlocked ? '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.' : running && !sameCourse ? '다른 강좌에서 차시 타이머가 실행 중입니다.' : sameCourse ? LessonCore.describe(state) : available.length ? '시작할 차시를 선택해 주세요.' : '미완료 차시가 없습니다.');
-    } catch (e) {start.disabled = true; status.textContent = e.message;}
+      const canStartManually = connected && autoStartAttempted && !dailyBlocked && !running && !starting && available.length > 0;
+      manualStart.hidden = !canStartManually;
+      start.disabled = !canStartManually;
+      select.disabled = !canStartManually;
+      stop.hidden = !running;
+      stop.disabled = !connected || !running;
+      let detail = connectionError || localError;
+      if (!detail) {
+        if (dailyBlocked) detail = '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
+        else if (starting) detail = '강의창을 열고 있습니다…';
+        else if (running && !sameCourse) detail = '다른 강좌에서 차시 타이머가 실행 중입니다.';
+        else if (sameCourse) detail = LessonCore.describe(state);
+        else if (!available.length) detail = '미완료 차시가 없습니다.';
+        else detail = autoStartAttempted ? '이어가려면 차시를 선택하고 수동 시작을 누르세요.' : '자동 시작을 준비하고 있습니다…';
+      }
+      if (status.textContent !== detail) status.textContent = detail;
+    } catch (e) {
+      manualStart.hidden = true;
+      start.disabled = true;
+      status.textContent = e.message;
+    }
   }
   chrome.runtime.onMessage.addListener((m, _sender, respond) => {
     if (m?.type === 'DIAG_HOME') {
@@ -93,13 +117,16 @@
     } catch (error) {respond({ok:false, error:error.message});}
   });
   async function startSelected() {
-    start.disabled = true; localError = '';
+    const startNumber = Number(select.value);
+    starting = true;
+    localError = '';
+    render();
     try {
-      const reply = await chrome.runtime.sendMessage({type:'START', nonce, startNumber:Number(select.value)});
+      const reply = await chrome.runtime.sendMessage({type:'START', nonce, startNumber});
       if (!reply?.ok) throw Error(reply?.error || '시작 응답을 확인할 수 없습니다.');
       state = reply.state;
     } catch(e) {localError = e.message || '연결 오류입니다. 과정 홈을 새로고침해 주세요.';}
-    render();
+    finally {starting = false; render();}
   }
   diagButton.addEventListener('click', async event => {
     if (!event.isTrusted) return;
@@ -112,8 +139,7 @@
     finally {diagButton.disabled = false;}
   });
   start.addEventListener('click', async event => {
-    if (!event.isTrusted) return;
-    autoStartAttempted = true;
+    if (!event.isTrusted || start.disabled) return;
     await startSelected();
   });
   stop.addEventListener('click', async event => {

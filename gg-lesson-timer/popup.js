@@ -1,7 +1,7 @@
 async function refresh() {
   try {
     const reply=await chrome.runtime.sendMessage({type:'STATUS'});
-    document.querySelector('#status').textContent=reply.dailyBlocked ? '현재 추적 중인 강좌에 학습 제한 안내가 표시되어 오늘 진행이 중지됐습니다.' : LessonCore.describe(reply.state);
+    document.querySelector('#status').textContent=reply.dailyBlocked ? '현재 추적 중인 강좌에 학습 제한 안내가 표시되어 오늘 진행이 중지됐습니다.' : reply.state ? LessonCore.describe(reply.state) : '휴넷 과정 홈을 열어 주세요.';
     document.querySelector('#stop').disabled=!LessonCore.active(reply.state);
   } catch {document.querySelector('#status').textContent='연결할 수 없습니다. 확장 프로그램을 꺼서 중지해 주세요.';}
 }

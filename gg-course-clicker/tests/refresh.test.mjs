@@ -86,7 +86,7 @@ test('every manual/automatic scan reloads only the list; no 10-minute quiet wait
 
   // The interval button starts an automatic check without waiting for its alarm.
   room = null;
-  response = await send({ type: 'SET_SETTINGS', enabled: true, dryRun: false, intervalMinutes: 0.5, startNow: true });
+  response = await send({ type: 'SET_SETTINGS', enabled: true, intervalMinutes: 0.5, startNow: true });
   assert.equal(response.ok, true);
   await until(() => data.state.stage === 'WAIT_CLASSROOM');
   assert.equal(clickCalls.length, 1, 'no 10-minute absence hold');
