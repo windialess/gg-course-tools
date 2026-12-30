@@ -35,7 +35,7 @@
     startedAt: state.startedAt ? new Date(state.startedAt).toISOString() : null,
     dueAt: state.dueAt ? new Date(state.dueAt).toISOString() : null,
     lastBeat: state.lastBeat ? new Date(state.lastBeat).toISOString() : null,
-    stopReason: ['user','error','timer-ended','daily-limit','login-required','lesson-format-unknown','check-completion','existing-window'].includes(state.stopReason) ? state.stopReason : null,
+    stopReason: ['user','error','timer-ended','daily-limit','login-required','lesson-format-unknown','check-completion','existing-window','survey','exam','video'].includes(state.stopReason) ? state.stopReason : null,
     // Do not export freeform message: Chrome/site error messages may contain identifiers.
     playerAttached: Number.isInteger(state.playerTab),
     courseVerified: !!state.course,

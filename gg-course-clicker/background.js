@@ -1,5 +1,6 @@
 import { isClassroomUrl, isListUrl, isCourseHomeUrl, isLearningLauncherUrl, isTrackedClassroom, postLessonKind, pendingLearningTabs, describeLearningTabs } from './matcher.js';
-import { inspectCourseHome, inspectPortalScreen } from './courseHome.js';
+import { labels, released, retryDelay, holdTask, reconcileHolds } from './holds.js';
+import { inspectCourseHome, inspectPortalScreen, readHomeFlow } from './courseHome.js';
 import { inspectListDocument } from './listPage.js';
 import { detectTabEffect } from './popupEffect.js';
 import { readPopupPolicy, syncPopupPolicy } from './sitePolicy.js';
@@ -39,6 +40,7 @@ const INITIAL_STATE = {
   lastSurveyNotice: null,
   lastNoticeError: null,
   retryQueue: [],
+  requiredTasks: [],
   lastRecoveredPause: null,
   paused: false
 };
@@ -253,10 +255,10 @@ async function syncAlarm() {
 }
 
 function deferAttempt(state, name, settings, reason) {
-  const delay = Math.max(60 * 1000, validInterval(settings.intervalMinutes) * 120 * 1000);
+  const delay = Math.max(180000, validInterval(settings.intervalMinutes) * 120000);
   const previous = state.retryQueue.find(x => x.name === name);
   state.retryQueue = [...state.retryQueue.filter(x => x.name !== name),
-    {name,notBefore:now()+delay,reason,attempts:(previous?.attempts || 0)+1}].slice(-100);
+    {name,notBefore:now()+Math.max(delay,retryDelay('retry',(previous?.attempts||0)+1)),reason,attempts:(previous?.attempts || 0)+1}].slice(-100);
 }
 
 async function portalHomes(tabs) {
@@ -273,20 +275,81 @@ async function portalHomes(tabs) {
   return new Set(ids.filter(Number.isInteger));
 }
 
-async function tabSnapshot(state) {
-  // Read-only: no script injection, activation, refresh, or close for Hunet tabs.
-  const all = await chrome.tabs.query({});
+async function flowSnapshot(all,state) {
+  const flows=new Map();
+  const homes=all.filter(t=>t.status==='complete' && !t.pendingUrl &&
+    (isLearningLauncherUrl(t.url)||isCourseHomeUrl(t.url)));
+  await Promise.all(homes.map(async tab=>{
+    try {
+      const reply=await withDeadline(chrome.scripting.executeScript({
+        target:{tabId:tab.id,allFrames:false},world:'ISOLATED',func:readHomeFlow,
+        args:[state.activeCourse?.name||'']
+      }),1500,'과정 상태 응답 대기');
+      const result=reply?.[0]?.result;
+      if (result?.flow) flows.set(tab.id,result);
+    } catch { /* Preserve ordinary window guards if a probe fails. */ }
+  }));
+  return flows;
+}
+
+function parkCurrent(state,snapshot,courses) {
+  const active=state.activeCourse;
+  if (!active || snapshot.classrooms.length || snapshot.pendingPlayers.length) return;
+  const matches=[...snapshot.flows].filter(([id,v])=>released(v.flow) &&
+    (active.homeId===id || (!active.homeId && v.matches)));
+  const rows=courses.filter(c=>c.name===active.name);
+  if (matches.length!==1 || rows.length!==1) return;
+  const {flow,complete}=matches[0][1];
+  const course=rows[0],name=course.name;
+  if (flow==='survey' || flow==='exam') holdTask(state,course,flow);
+  if (course.progress===100 || (complete && matches[0][1].matches)) {
+    completeTracking(state,course.progress===100?'list_100':'course_home_100');
+    return;
+  }
+  if (flow==='quota') {
+    state.dailyExclusions=[...state.dailyExclusions.filter(x=>x.name!==name),
+      {name,date:koreaDate(),reason:'confirmed_daily_limit'}];
+  } else if (!['survey','exam'].includes(flow)) {
+    const attempts=(state.retryQueue.find(x=>x.name===name)?.attempts||0)+1;
+    state.retryQueue=[...state.retryQueue.filter(x=>x.name!==name),
+      {name,attempts,reason:labels[flow],notBefore:now()+retryDelay(flow,attempts)}].slice(-100);
+  }
+  state.activeCourse=null;
+}
+
+async function tabSnapshot(state,continueOnHold=false) {
+  // Read panel categories only. Never activate, refresh or close course homes.
+  let all = await chrome.tabs.query({});
+  const flows=await flowSnapshot(all,state);
+  if (flows.size) {
+    const fresh=await chrome.tabs.query({});
+    for (const id of flows.keys()) {
+      const current=fresh.find(t=>t.id===id);
+      if (!current || current.pendingUrl || current.status!=='complete' || current.url!==all.find(t=>t.id===id)?.url) flows.delete(id);
+    }
+    all=fresh;
+  }
   const ids = new Set(state.classroomTabIds || []);
   const classrooms = all.filter(tab => isTrackedClassroom(tab, ids)).map(tab => tab.id);
   state.classroomTabIds = classrooms;
-  const pendingPlayers = pendingLearningTabs(all, state.classroomTabIds);
+  const pending=new Set(pendingLearningTabs(all,state.classroomTabIds));
+  for (const [id,{flow}] of flows) {
+    const child=all.some(t=>t.openerTabId===id && !postLessonKind(t.pendingUrl||t.url));
+    if (child || ['running','checking','login','stopped','ready'].includes(flow)) pending.add(id);
+    else if (continueOnHold && released(flow)) pending.delete(id);
+  }
+  const pendingPlayers=[...pending];
   state.pendingPlayerTabIds = pendingPlayers;
   // Unmatched popup windows are not automatically assumed to be classrooms.
   const lists = all.filter(t => isListUrl(t.pendingUrl) || isListUrl(t.url));
-  return { classrooms, pendingPlayers, lists, all };
+  return { classrooms, pendingPlayers, lists, all, flows };
 }
 
 async function blockOnLearningWindows(state, snapshots, detail) {
+  if (snapshots.some(s=>[...s.flows.values()].some(v=>v.flow==='login'))) {
+    await setStatus(state,'LOGIN_REQUIRED','로그인을 확인해 주세요. 확인 전까지 추가 강좌를 열지 않습니다.');
+    return true;
+  }
   if (snapshots.some(snapshot => snapshot.classrooms.length > 0)) {
     state.lastClassroomSeenAt = now();
     if (state.activeCourse) { state.activeCourse.seenClassroom = true; state.activeCourse.absenceSince = null; }
@@ -298,7 +361,7 @@ async function blockOnLearningWindows(state, snapshots, detail) {
     for (const snapshot of snapshots) {
       const homes=await portalHomes(snapshot.all);
       if (homes.size) {
-        await setStatus(state,'PORTAL_HOME','인재개발원 과정 홈이 열려 있습니다. 타이머 패널을 확인하고 학습을 마치면 과정 홈을 닫아 주세요.');
+        await setStatus(state,'PORTAL_HOME','인재개발원 과정 홈을 확인했습니다. 실행 중인 차시가 있는 동안 다음 강좌를 열지 않습니다.');
         return true;
       }
     }
@@ -359,7 +422,11 @@ async function waitForTabEffect(before, listTabId) {
     await sleep(500);
     const after = await chrome.tabs.query({});
     const effect = detectTabEffect(before, after, listTabId);
-    if (effect.changed) return effect;
+    if (effect.changed) {
+      const homes=after.filter(t=>(isCourseHomeUrl(t.url)||isLearningLauncherUrl(t.url)) &&
+        !before.some(b=>b.id===t.id && b.url===t.url));
+      return {...effect,homeId:homes.length===1?homes[0].id:null};
+    }
   }
   return { changed: false, kind: 'none' };
 }
@@ -384,7 +451,11 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     await syncQuotaWatch(settings);
 
     // 1. 창 존재 여부만 조회합니다. 휴넷 창이나 첫 번째 팝업은 조작하지 않습니다.
-    const beforeReload = await tabSnapshot(state);
+    const beforeReload = await tabSnapshot(state,settings.autoContinue);
+    if ([...beforeReload.flows.values()].some(v=>v.flow==='login')) {
+      await setStatus(state,'LOGIN_REQUIRED','로그인을 확인해 주세요. 다음 검사까지 추가 실행을 중단합니다.');
+      return {ok:false};
+    }
     if (beforeReload.lists.length !== 1) {
       if (await blockOnLearningWindows(state, [beforeReload], '실제 강의실 감지: 학습하기 클릭 금지 (학습목록 창 확인 필요)')) return { ok: true };
       await setStatus(state, 'NEED_LIST', beforeReload.lists.length === 0
@@ -407,13 +478,20 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     let result;
     for (let attempt = 0; attempt <= 8; attempt++) {
       result = await withDeadline(injectList(listTabId, 'preview'), 5000, '학습목록 읽기 응답 시간 초과');
+      if (result?.loginRequired) {
+        await setStatus(state,'LOGIN_REQUIRED','학습목록에서 다시 로그인해 주세요. 다음 주기에 상태를 확인합니다.');
+        return {ok:false};
+      }
       if (result?.ok && result.matchedRows > 0) break;
       if (attempt < 8) await sleep(1000);
     }
 
     // 3. 새로고침 도중 강의실이 열렸을 수도 있으므로 다시 확인합니다.
-    const afterReload = await tabSnapshot(state);
-    if (result?.ok && result.matchedRows > 0) state.lastCourses = result.courses;
+    const afterReload = await tabSnapshot(state,settings.autoContinue);
+    if (result?.ok && result.matchedRows > 0) {
+      state.lastCourses=result.courses;
+      reconcileHolds(state,result.courses);
+    }
     if (afterReload.classrooms.length > 0) await watchOpenCourses(settings, state, afterReload.all);
     if (beforeReload.classrooms.length > 0 && afterReload.classrooms.length === 0) {
       await scheduleCompletionCheck(state, settings);
@@ -426,14 +504,17 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
       return { ok: false };
     }
     state.lastCourses = result.courses;
+
     if (retryFailed) {
       state.retryQueue = [];
+      state.requiredTasks=state.requiredTasks.filter(t=>result.courses.some(c=>c.name===t.name && c.required===t.kind));
       const active = state.activeCourse;
       const same = active ? result.courses.filter(c => c.name === active.name) : [];
       if (active && !active.seenClassroom && active.launchUnconfirmed && same.length === 1 &&
           same[0].progress === (active.startProgress ?? 0)) state.activeCourse = null;
     }
 
+    if (settings.autoContinue) parkCurrent(state,afterReload,result.courses);
     if (state.activeCourse) {
       const active = result.courses.filter(c => c.name === state.activeCourse.name);
       const progressAtHome = settings.autoContinue ? await homeProgress(state.activeCourse, afterReload.all) : null;
@@ -479,6 +560,7 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     // classroom tabs block starting the selected zero-progress course.
     const completed = new Set((state.completedCourses || []).map(c => c.name));
     const delayed = new Set(state.retryQueue.filter(x => x.notBefore > now()).map(x => x.name));
+    for (const t of state.requiredTasks) delayed.add(t.name);
     const counts = new Map();
     for (const course of result.courses) counts.set(course.name,(counts.get(course.name) || 0)+1);
     const targets = eligibleCourses(result.courses, settings.resumeIncomplete, [...state.dailyExclusions,...state.deferredCourses])
@@ -500,7 +582,7 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
 
     // 4. 10분 연속 부재 조건은 사용하지 않습니다.
     // 단, 클릭 직전에 강의실을 재조회해 이미 실행 중인 학습과 충돌하지 않도록 합니다.
-    const beforeClick = await tabSnapshot(state);
+    const beforeClick = await tabSnapshot(state,settings.autoContinue);
     if (await blockOnLearningWindows(state, [beforeClick], '클릭 직전 강의실 발견: 클릭 취소')) return { ok: true };
     // Monitoring settings may have changed while the list was loading.
     const latest = await getData();
@@ -518,7 +600,7 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     await setStatus(state, 'CLICK_ATTEMPT', `학습하기 클릭 시도: ${candidate.name}`);
     // Popup permissions and storage writes above can yield long enough for a
     // timer to open the next lesson. Re-query after those awaits, before dispatch.
-    const finalCheck = await tabSnapshot(state);
+    const finalCheck = await tabSnapshot(state,settings.autoContinue);
     if (finalCheck.classrooms.length > 0 || finalCheck.pendingPlayers.length > 0) {
       state.activeCourse = previousActive;
       state.lastClickDiagnostic = {at:now(),result:'학습창 감지로 클릭 전달 취소',control:null};
@@ -551,6 +633,7 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
       await setStatus(state, 'WAIT_CLASSROOM', '6초 동안 창 변화를 확인하지 못했습니다. 다음 검사에서 재확인 후 다른 후보도 진행합니다.');
       return { ok: false };
     }
+    if (observed.homeId) state.activeCourse.homeId=observed.homeId;
     const kind = ({
       new_tab: '새 탭/팝업 생성',
       existing_tab_navigated: '기존 창 주소 변경',
@@ -631,7 +714,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   (async () => {
     if (message?.type === 'GET_STATUS') {
       const {settings, state} = await getData();
-      // Read-only status: neither Hunet tab nor timer is accessed by script.
+      // Read-only status of the current tabs and panel categories.
       const [alarm, completion, allTabs] = await Promise.all([
         chrome.alarms.get(ALARM_NAME),
         chrome.alarms.get(COMPLETION_ALARM),
@@ -641,7 +724,9 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       const classrooms = allTabs.filter(tab => isTrackedClassroom(tab, trackedIds));
       const classroomCount = classrooms.length;
       const homes=await portalHomes(allTabs);
-      const pendingPlayerCount = pendingLearningTabs(allTabs, classrooms.map(tab => tab.id)).filter(id=>!homes.has(id)).length;
+      const flows=await flowSnapshot(allTabs,state);
+      for (const [id,info] of flows) if (settings.autoContinue && released(info.flow)) homes.delete(id);
+      const pendingPlayerCount = pendingLearningTabs(allTabs, classrooms.map(tab => tab.id)).filter(id=>!homes.has(id) && !(settings.autoContinue && released(flows.get(id)?.flow))).length;
       const nextChecks = [alarm?.scheduledTime, completion?.scheduledTime].filter(Number.isFinite);
       return {
         ok: true,
@@ -651,7 +736,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
           classroomCount,
           pendingPlayerCount,
           portalHomeCount:homes.size,
-          learningTabs: describeLearningTabs(allTabs).map(tab=>homes.has(tab.tabId)?{...tab,kind:'portal_home'}:tab),
+          learningTabs: describeLearningTabs(allTabs).map(tab=>released(flows.get(tab.tabId)?.flow)?{...tab,kind:'parked_home'}:homes.has(tab.tabId)?{...tab,kind:'portal_home'}:tab),
           popupSetting: await readPopupPolicy(),
           nextAutomaticCheckAt: settings.enabled && nextChecks.length ? Math.min(...nextChecks) : null
         }

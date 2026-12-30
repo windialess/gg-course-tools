@@ -21,6 +21,9 @@ export function isClassroomUrl(raw) {
 export function postLessonKind(raw) {
   try {
     const url = new URL(raw);
+    if (!['https://edu.gg.go.kr','https://study.hunet.co.kr','https://smartlearning.hunet.co.kr'].includes(url.origin)) return null;
+    if (/^\/(?:front\/)?(?:exam|evaluation|assessment|test)(?:\/|\.|$)/i.test(url.pathname)) return 'exam_form';
+    if (/^\/(?:survey|questionnaire)(?:\/|\.|$)/i.test(url.pathname)) return 'survey_form';
     if (url.origin !== 'https://edu.gg.go.kr') return null;
     const path = url.pathname.toLowerCase();
     const method = url.searchParams.get('method');
@@ -42,10 +45,19 @@ export function isLearningLauncherUrl(raw) {
   } catch { return false; }
 }
 
+export function isPortalPlayer(raw) {
+  try {
+    const u=new URL(raw);
+    return u.origin==='https://edu.gg.go.kr' && u.pathname.startsWith('/study/') &&
+      !isLearningLauncherUrl(raw) && !postLessonKind(raw) &&
+      (u.pathname!=='/study/main.do' || /player|lecture|lesson|study/i.test(u.searchParams.get('method')||''));
+  } catch {return false;}
+}
+
 export function isTrackedClassroom(tab, trackedIds) {
   const url = tab.pendingUrl || tab.url;
   if (postLessonKind(url) || isLearningLauncherUrl(url)) return false;
-  return isClassroomUrl(tab.pendingUrl) || isClassroomUrl(tab.url) || trackedIds.has(tab.id);
+  return isPortalPlayer(url) || isClassroomUrl(tab.pendingUrl) || isClassroomUrl(tab.url) || trackedIds.has(tab.id);
 }
 
 // A blank/loading child of a course home/player may be the next lesson before

@@ -97,3 +97,16 @@ test('resume clicks the exact partial progress and rejects changed or completed 
   assert.equal(controls[0].clicks, 1);
   assert.equal(controls[1].clicks || 0, 0);
 });
+
+test('ordinary assessment controls do not block a lesson, mandatory status is rechecked on click',()=>{
+  const [button]=setup([['시험과 설문 응시 필수 이해하기','0%']]);
+  const row=document.querySelectorAll('table')[0].querySelectorAll('tr')[1];
+  row.children[4].innerText='평가하기 설문하기 시험 응시 후기 작성';
+  assert.equal(inspectListDocument('preview').courses[0].required,undefined);
+  row.children[4].innerText='시험 응시 필수';
+  assert.equal(inspectListDocument('preview').courses[0].required,'exam');
+  assert.equal(inspectListDocument('click','시험과 설문 응시 필수 이해하기').ok,false);
+  row.children[4].innerText='설문 참여 필요';
+  assert.equal(inspectListDocument('preview').courses[0].required,'survey');
+  assert.equal(button.clicks,undefined);
+});

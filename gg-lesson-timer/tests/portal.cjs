@@ -11,7 +11,7 @@ const scripts = (ctx,files) => files.forEach(f=>vm.runInContext(read(f),ctx,{fil
 const noop = ()=>{};
 const listen = {addListener:noop};
 
-function fixture({url=base,unknown=false,action,href,existing=false,partial=false,ambiguous=false,loading=false}={}) {
+function fixture({url=base,count=4,unknown=false,action,href,existing=false,partial=false,ambiguous=false,loading=false}={}) {
   const clicked=[];
   const doc={URL:url,title:'학습창 | 경기도인재개발원',body:{},querySelector:()=>null};
   const visible={getClientRects:()=>[{}]};
@@ -20,7 +20,7 @@ function fixture({url=base,unknown=false,action,href,existing=false,partial=fals
     getAttribute:key=>key==='href' ? href??null : key==='onclick' ? action??(unknown ? 'other()' : "fnStudyStart2('/Study/Main.aspx', '0"+n+"')") : null
   });
   const globalButton=makeButton(0,doc.body);
-  const rows=Array.from({length:partial?1:4},(_,i)=>{
+  const rows=Array.from({length:partial?1:count},(_,i)=>{
     const row={...visible,parentElement:doc.body,contains:()=>false,querySelector:()=>null,
       textContent:'0'+(i+1)+'차시 예시 학습기준시간 : 2분53초 누적학습시간 : 2초 완료일자 : 학습하기'};
     row.buttons=[makeButton(i+1,row)];
@@ -28,14 +28,14 @@ function fixture({url=base,unknown=false,action,href,existing=false,partial=fals
     row.querySelectorAll=sel=>sel.startsWith('a,')?row.buttons:[];
     return row;
   });
-  doc.body.textContent=loading?'로딩 중':'나의 학습현황 현재 진도율 0% (4차시 중 0차시 완료) 1일 최대 4차시 학습가능 학습하기';
+  doc.body.textContent=loading?'로딩 중':'나의 학습현황 현재 진도율 0% ('+count+'차시 중 0차시 완료) 1일 최대 4차시 학습가능 학습하기';
   doc.querySelectorAll=sel=>sel.includes('.cyberList,')?[globalButton,...rows.flatMap(r=>r.buttons)]:[];
   const elements={};
   function element(key){
     return elements[key]??={options:[],addEventListener(type,fn){this[type]=fn;},
       replaceChildren(...options){this.options=options;this.value=String(options[0]?.value||'');}};
   }
-  doc.createElement=tag=>tag==='div'?{attachShadow:()=>({querySelector:element})}:{};
+  doc.createElement=tag=>tag==='div'?{dataset:{},attachShadow:()=>({querySelector:element})}:{};
   doc.documentElement={append:panel=>{doc.panel=panel;}};
   const tab={id:5,url};
   const session={lessonTimer:{phase:'stopped',fingerprint:'prior',stopReason:'daily-limit',message:'이전 강좌 한도'}};
@@ -177,6 +177,9 @@ test('native portal launch is delivered only once, then a new visible player sta
   assert.equal(report.portalLaunch.childCount,1);
   assert.doesNotMatch(JSON.stringify(report),/1234567|atlcNo|private-arguments|fnOpenStudy/);
   await f.closeChild();
+  assert.ok(f.session.lessonTimer.creditUntil);
+  f.session.lessonTimer.creditUntil=Date.now()-1;
+  await f.background.checkAlarm();
   assert.equal(f.session.lessonTimer.stopReason,'check-completion');
   assert.deepEqual(f.clicked,[1]);
 });
@@ -248,4 +251,100 @@ test('native launch respects visible login prompts and a confirmed daily limit',
     await f.poll();
     assert.deepEqual(f.clicked,[]);
   }
+});
+
+test('nine repeated JS links auto-open once, a delayed credit rebuilds the next lesson',async()=>{
+  const f=fixture({count:9,action:'',href:"javascript:opaque('private')"});
+  await settle();
+  assert.deepEqual(f.clicked,[1]);
+  assert.equal(f.session.lessonTimer.queue.length,9);
+  await connect(f);
+  const report=await f.background.diagnosticReport(await f.background.homeContext({}));
+  assert.equal(report.probes.home.structuralCount,9);
+  assert.equal(report.probes.home.manualOnlyCount,0);
+  assert.doesNotMatch(JSON.stringify(report),/opaque|private/);
+  await f.closeChild();
+  assert.ok(f.session.lessonTimer.creditUntil);
+  f.rows[0].textContent=f.rows[0].textContent.replace('완료일자 :','완료일자 : 2026-12-30');
+  f.rows[1].textContent=f.rows[1].textContent.replace('2분53초','6분');
+  f.session.lessonTimer.nextCreditCheck=0;
+  await f.poll();
+  assert.deepEqual(f.clicked,[1,2]);
+  assert.equal(f.session.lessonTimer.queue[1].seconds,360);
+});
+
+test('one successful manual template progresses only after verified video and credit',async()=>{
+  const f=fixture({unknown:true});
+  await settle();
+  await f.elements['#start'].click({isTrusted:true});
+  await connect(f);
+  f.rows[0].buttons[0].textContent='복습하기';
+  await f.closeChild();
+  assert.deepEqual(f.clicked,[1,2]);
+});
+
+test('survey or exam gates park without clicking, optional invitation can be dismissed once',async()=>{
+  for (const [text,expected] of [['설문 참여 필수','survey'],['시험 응시 후 학습 가능합니다. 평가 필수','exam'],['선택 사항 설문 참여 안내','ready']]) {
+    const f=fixture({...native,loading:true});
+    await settle();
+    let dismissed=0;
+    const later={getClientRects:()=>[{}],getAttribute:()=>null,textContent:'나중에',click:()=>dismissed++};
+    const popup={textContent:text,getClientRects:()=>[{}],querySelectorAll:()=>[later]};
+    const query=f.doc.querySelectorAll;
+    f.doc.querySelectorAll=s=>s.includes('alertdialog')?(dismissed?[]:[popup]):query(s);
+    f.doc.body.textContent='나의 학습현황 4차시 중 0차시 완료';
+    await f.poll();
+    await f.poll();
+    if (expected==='ready') {
+      assert.equal(dismissed,1);
+      assert.deepEqual(f.clicked,[1]);
+    } else {
+      assert.deepEqual(f.clicked,[]);
+      assert.equal(dismissed,0);
+      assert.equal(f.doc.panel.dataset.ggFlow,expected);
+    }
+  }
+});
+
+test('initial player scan retries without another click when video arrives late',async()=>{
+  const timers=[],signals=[];
+  const media={...video,readyState:0};
+  const context=vm.createContext({URL,location:{href:playerUrl},crypto:{randomUUID:()=> 'video-token'},
+    setTimeout:(fn,ms)=>timers.push({fn,ms}),
+    document:{addEventListener:noop,querySelector:()=>null,querySelectorAll:s=>s==='video'?[media]:[]},
+    chrome:{runtime:{onMessage:listen,sendMessage:async msg=>signals.push(msg.type)}}});
+  scripts(context,['portal-player.js']);
+  assert.equal(timers[0].ms,1000);
+  timers.shift().fn();
+  media.readyState=2;
+  timers.shift().fn();
+  assert.deepEqual(signals,['PORTAL_PLAYER_LOADED','PORTAL_PLAYER_LOADED']);
+  assert.equal(timers.length,0);
+});
+
+test('an ended video is closed only with site completion and its original document binding',async()=>{
+  const f=fixture(native);
+  await settle();
+  const media={...video,ended:false};
+  await connect(f,playerUrl,media);
+  f.rows[0].buttons[0].textContent='복습하기';
+  const removed=[];
+  f.background.chrome.tabs.remove=async id=>removed.push(id);
+  f.session.lessonTimer.dueAt=Date.now()-1;
+  await f.background.checkAlarm();
+  assert.deepEqual(removed,[]);
+  media.ended=true;
+  await f.background.checkAlarm();
+  assert.deepEqual(removed,[6]);
+  await f.closeChild();
+  assert.deepEqual(f.clicked,[1,2]);
+});
+
+test('an optional separate survey does not prevent attachment of the new video',async()=>{
+  const f=fixture(native);
+  await settle();
+  await f.openChild('https://edu.gg.go.kr/front/survey/surveyAction.do?method=applyFrame');
+  await connect(f);
+  assert.equal(f.session.lessonTimer.phase,'waiting');
+  assert.equal(f.session.lessonTimer.playerTab,7);
 });

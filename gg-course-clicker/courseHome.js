@@ -43,3 +43,26 @@ export function inspectPortalScreen() {
       !/\d+\s*차시/.test(text) || !/학습\s*기준\s*시간/.test(text)) return null;
   return 'portal_home';
 }
+
+// Serialized into a home in the isolated world. The signal is advisory:
+// never infer a completed course or close a tab based on panel state.
+export function readHomeFlow(expectedName) {
+  const u=new URL(document.URL);
+  const portal=u.origin==='https://edu.gg.go.kr' && u.pathname==='/study/main.do' &&
+    u.searchParams.get('method')==='popStartNew' && u.searchParams.get('cmd')==='S';
+  const hunet=u.origin==='https://smartlearning.hunet.co.kr' && u.pathname==='/Home/Index_9242.aspx';
+  if (!portal && !hunet) return null;
+  const root=document.getElementById?.('lesson-timer-panel');
+  const flow=root?.dataset?.ggFlow;
+  const text=(document.body?.innerText||'').replace(/\s+/g,' ');
+  const name=(expectedName||'').replace(/\s*\(\d{4}\s*-\s*\d+\)$/, '').trim();
+  const matches=!!name && (text.includes(name) || document.title===name);
+  const values=new Set([...text.matchAll(/현재\s*진도율\s*[:：]\s*(100|[1-9]?\d)\s*%/g)].map(m=>Number(m[1])));
+  const complete=values.size===1 && values.has(100);
+  const loggedOut=document.querySelector?.('input[type=password]')?.getClientRects().length ||
+    [...(document.querySelectorAll?.('[role=dialog], [role=alertdialog], .modal, .layerPopup')||[])]
+      .some(el=>el.getClientRects().length && /중복\s*로그인|세션.{0,15}만료/.test(el.textContent));
+  if (loggedOut) return {flow:'login'};
+  if (!['running','checking','stopped','ready','login','survey','exam','quota','done','credit','retry','video','unsupported'].includes(flow)) return null;
+  return {flow,matches,complete};
+}

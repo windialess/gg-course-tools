@@ -210,3 +210,28 @@ test('a fully rendered portal home holds new clicks and is not a loading player'
   assert.equal(h.data.state.stage,'WAIT_CLASSROOM');
   assert.deepEqual(h.attempts,[]);
 });
+
+test('a parked assessment releases only its own course and never covers a running player or login',async()=>{
+  const url='https://edu.gg.go.kr/study/main.do?cmd=S&atlcNo=999&method=popStartNew';
+  const h=await harness('hold-portal',{courses:[row('A'),row('B')],state:{
+    activeCourse:{name:'A',homeId:9,clickedAt:Date.now(),startProgress:0}
+  },extraTabs:[{id:9,url,status:'complete',openerTabId:1}]});
+  let flow='login';
+  const execute=chrome.scripting.executeScript;
+  chrome.scripting.executeScript=async req=>{
+    if(req.target.tabId!==9)return execute(req);
+    const probe=Function('document','return ('+req.func.toString()+')()');
+    return [{result:probe({URL:url,body:{innerText:'A 나의 학습현황 01차시 학습기준시간 : 3분'},getElementById:()=>({dataset:{ggFlow:flow}})})}];
+  };
+  await h.send({type:'RUN_ONCE'});
+  assert.equal(h.data.state.stage,'LOGIN_REQUIRED');
+  flow='exam';
+  h.tabs.push({id:10,openerTabId:9,url:'https://edu.gg.go.kr/study/view.do'});
+  await h.send({type:'RUN_ONCE'});
+  assert.deepEqual(h.attempts,[]);
+  h.tabs.pop();
+  await h.send({type:'RUN_ONCE'});
+  assert.deepEqual(h.attempts,['B']);
+  assert.equal(h.data.state.requiredTasks[0].kind,'exam');
+  assert.equal(h.data.state.completedCourses.length,0);
+});

@@ -40,6 +40,7 @@ function openCourse({ initialState, dailyBlocked = false } = {}) {
       documentElement: { append() {} }
     },
     LessonCore: {
+      homeNotice: () => null,
       homeRoute: () => ({kind:'hunet'}),
       scan: () => ({ fingerprint, rows: [row] }),
       format: String,

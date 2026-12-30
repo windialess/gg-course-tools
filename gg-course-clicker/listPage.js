@@ -25,6 +25,10 @@ export function inspectListDocument(action, expectedName = '', expectedProgress 
 
   // Header positions are identified by text rather than fixed column numbers.
   // A table without all three headers is intentionally ignored.
+  if (visible(document.querySelector?.('input[type=password]')) ||
+      [...document.querySelectorAll('[role=dialog], [role=alertdialog], .modal, .layerPopup')].some(el=>
+        visible(el) && /중복\s*로그인|세션.{0,15}만료|로그인.{0,12}필요/.test(el.textContent)))
+    return {ok:false,loginRequired:true,error:'로그인 상태를 확인해 주세요.'};
   const tables = Array.from(document.querySelectorAll('table'));
   const recognized = [];
   for (const table of tables) {
@@ -55,7 +59,14 @@ export function inspectListDocument(action, expectedName = '', expectedProgress 
       if (!name || !match) continue;
       const controls = Array.from(cells[studyI].querySelectorAll('button, a, input[type="button"], input[type="submit"], [role="button"]'));
       const buttons = controls.filter(actionable);
+      // Restrict classification to status cells. Titles and ordinary action
+      // buttons such as 평가하기 / 설문하기 are not blocking requirements.
+      const status=cells.filter((_,i)=>i!==titleI && i!==categoryI)
+        .map(el=>clean(el.innerText||el.textContent)).join(' ');
+      const required=/(?:시험|평가)\s*(?:응시\s*)?(?:필수|필요|후\s*학습\s*가능)|미응시로\s*학습\s*불가/.test(status) ? 'exam' :
+        /설문\s*(?:참여|제출|완료|응답)?\s*(?:필수|필요|후\s*학습\s*가능)/.test(status) ? 'survey':null;
       recognized.push({
+        required,
         name,
         category,
         categoryKnown,
@@ -67,12 +78,12 @@ export function inspectListDocument(action, expectedName = '', expectedProgress 
     }
   }
 
-  const courses = recognized.map(({ name, category, categoryKnown, isMicrolearning, progress, hasStudyButton }) => ({ name, category, categoryKnown, isMicrolearning, progress, hasStudyButton }));
+  const courses = recognized.map(({_button,required,...course}) => required?{...course,required}:course);
   if (action !== 'click') {
     return { ok: true, courses, recognizedTables: tables.length, matchedRows: courses.length };
   }
 
-  const matching = recognized.filter(c => c.name === expectedName && c.progress === expectedProgress &&
+  const matching = recognized.filter(c => !c.required && c.name === expectedName && c.progress === expectedProgress &&
     Number.isInteger(expectedProgress) && expectedProgress >= 0 && expectedProgress < 100 && c.hasStudyButton && c.categoryKnown && !c.isMicrolearning);
   if (matching.length !== 1) {
     return { ok: false, error: `대상 강좌의 이름과 진도율이 검사 결과와 일치하지 않습니다 (${matching.length}건)` };

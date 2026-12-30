@@ -167,7 +167,7 @@ function sameHome(state,tab) {
 const isPlayer = url => !!LessonCore.playerInfo(url);
 async function finish(state, message, phase='stopped', closeOnError=true, stopReason) {
   if (!state) return;
-  state.phase=phase;state.message=message;state.dueAt=null;
+  state.phase=phase;state.message=message;state.dueAt=null;state.creditUntil=null;
   state.stopReason=stopReason ?? (phase==='done' ? 'timer-ended' : message==='사용자가 중지했습니다.' ? 'user': message.startsWith('일일 학습 한도') ? 'daily-limit':'error');
   await write(state);
   await record('finish', {phase, chapterNumber:state.queue[state.index]?.number, reason:state.stopReason});
@@ -218,6 +218,14 @@ async function pauseForLogin(state) {
   await record('login-required',{chapterNumber:state.queue[state.index].number,reason:'login-required'});
   await finish(state,'로그인 안내를 확인해 주세요. 정리한 뒤 과정 홈에서 수동 시작을 누르세요.','stopped',false,'login-required');
 }
+function auxiliaryTab(tab) {
+  try {
+    const u=new URL(tab.pendingUrl||tab.url);
+    if (!['https://edu.gg.go.kr','https://smartlearning.hunet.co.kr','https://study.hunet.co.kr'].includes(u.origin)) return false;
+    return /^\/(?:front\/)?(?:survey|exam|evaluation|assessment|questionnaire|test)(?:\/|\.|$)/i.test(u.pathname) ||
+      (u.pathname.toLowerCase()==='/hrd/front/ehrdaction.do' && u.searchParams.get('method')==='mobRecommPop');
+  } catch {return false;}
+}
 function isNative(state) {
   return state?.provider==='portal' && !!state.queue?.[state.index]?.native;
 }
@@ -226,7 +234,7 @@ function isNative(state) {
 // directly opened child, and keep any returned identifiers local to the run.
 function nativePlayer(state,tab) {
   if (!isNative(state) || !tab || tab.openerTabId!==state.homeTab ||
-      state.nativeChildren?.length!==1 || state.nativeChildren[0]!==tab.id) return null;
+      !state.nativeChildren?.includes(tab.id) || auxiliaryTab(tab)) return null;
   const hunet=LessonCore.playerInfo(tab.url);
   if (hunet) {
     if (state.course && state.course!==hunet.course) return null;
@@ -252,12 +260,13 @@ function nativePlayer(state,tab) {
 async function openCurrent(state) {
   const row=state.queue[state.index];
   const transitioning=state.index>0;
+  state.creditUntil=null;
   state.awaitingClose=false;
   state.nativeChildren=[];
   state.nativeChapter=null;
   if (isNative(state)) {
     const tabs=await chrome.tabs.query({});
-    if (tabs.some(tab=>tab.openerTabId===state.homeTab || isPlayer(tab.url))) {
+    if (tabs.some(tab=>!auxiliaryTab(tab) && (tab.openerTabId===state.homeTab || isPlayer(tab.url)))) {
       await finish(state,'열려 있는 강의창을 확인해 주세요. 중복 실행을 막기 위해 새 차시를 열지 않았습니다.','stopped',false,'existing-window');
       return;
     }
@@ -342,11 +351,15 @@ async function attachPlayer(state,tab,documentId,documentToken,signal) {
   if (native) {
     if (!info || !documentToken || (info.portal ? signal!=='portal-video' :
         !['media','known-frame','matching-frame','player-controls'].includes(signal))) return false;
-    const children=(await chrome.tabs.query({})).filter(t=>t.openerTabId===state.homeTab);
+    const children=(await chrome.tabs.query({})).filter(t=>t.openerTabId===state.homeTab && !auxiliaryTab(t));
     if (children.length!==1 || children[0].id!==tab.id || children[0].url!==tab.url) return false;
     state.nativeChapter=info.chapter||null;
   } else if (!matchesCurrentLesson(state,info)||!acceptedTab(state,tab)) return false;
   const row=state.queue[state.index];
+  // A confirmed template is reusable only in this run, after a
+  // real player has attached. Never persist site code or parameters.
+  if (native && row.shape)
+    state.confirmedTemplate={kind:row.actionKind,shape:row.shape};
   if (tab.id===state.previousPlayerTab &&
       (documentId && documentId===state.previousPlayerDocument ||
         documentToken && documentToken===state.previousPlayerToken)) return false;
@@ -393,9 +406,12 @@ async function checkAlarm() {
   const state=await read();if (!LessonCore.active(state)) return;
   const now=Date.now();
   if (now<state.lastBeat||now-state.lastBeat>90000) return finish(state,'절전 또는 긴 실행 지연이 감지되어 중지했습니다.');
+  if (state.creditUntil) return afterNativeClose(state);
   let home;
   try {home=await messageTab(state.homeTab,{type:'SCAN_LESSONS'});} catch {}
   if (home?.reason==='login-required') return pauseForLogin(state);
+  if (['exam','survey'].includes(home?.reason) && state.phase==='opening')
+    return finish(state,home.error,'stopped',false,home.reason);
   if (!home?.ok) {
     state.homeUnavailableSince??=now;state.lastBeat=now;
     await record('home-unavailable',{reason:'scan-no-response',phase:state.phase});
@@ -433,7 +449,7 @@ async function checkAlarm() {
       await write(state);
       await record('player-check-failed',{attempt:state.playerCheckFailures,reason:check?.signal||'probe-failed'});
       if (state.playerCheckFailures>=PLAYER_CHECK_RETRIES)
-        return finish(state,'강의 화면을 연속으로 확인하지 못했습니다. 진단 파일을 저장해 주세요.','stopped',false);
+        return finish(state,'강의 화면을 연속으로 확인하지 못했습니다. 진단 파일을 저장해 주세요.','stopped',false,'video');
       return;
     }
     const verifiedAt=Date.now();
@@ -472,10 +488,24 @@ async function checkAlarm() {
       return finish(state,'다음 차시 강의창을 60초 대기 및 2회 재확인한 후에도 확인하지 못했습니다. 강의창을 정리하고 진단 파일을 저장해 주세요.');
     }
     await record('player-open-timeout',{ageSeconds:Math.round((now-state.openedAt)/1000)});
-    return finish(state,'첫 차시 강의창을 2분 동안 확인하지 못했습니다. 팝업 차단·강의 유형을 확인하고 진단 파일을 저장해 주세요.');
+    return finish(state,'첫 차시 강의창을 2분 동안 확인하지 못했습니다. 팝업 차단·강의 유형을 확인하고 진단 파일을 저장해 주세요.',
+      'stopped',true,state.nativeChildren?.length?'video':'error');
   }
   if (isNative(state)) {
-    // Timer expiry cannot establish credit. Leave the site's player intact.
+    // Require actual site completion plus a finished, still-bound video.
+    // The onRemoved path re-scans the home again before moving on.
+    const row=state.queue[state.index];
+    if (home.data.rows.some(r=>r.number===row.number && r.complete) && state.playerSignal==='portal-video') {
+      try {
+        const tab=await chrome.tabs.get(state.playerTab);
+        const check=await messageTab(tab.id,{type:'CHECK_PLAYER'});
+        if (nativePlayer(state,tab)?.portal && check.ok && check.ended===true &&
+            check.documentToken===state.playerToken && check.signal==='portal-video') {
+          await chrome.tabs.remove(tab.id);
+          return;
+        }
+      } catch {await record('portal-close-deferred',{reason:'player-unavailable'});}
+    }
     state.awaitingClose=true;
     await write(state);
     return;
@@ -566,6 +596,8 @@ async function diagnosticReport(home=null) {
         const d=await messageTab(tabId,{type:key==='home'?'DIAG_HOME':'DIAG_PLAYER'});
         if (d) report.probes[key]=key==='home' ? {
           provider:['portal','hunet'].includes(d.provider)?d.provider:'unknown',
+          structuralCount:Number.isInteger(d.structuralCount)?d.structuralCount:0,
+          manualOnlyCount:Number.isInteger(d.manualOnlyCount)?d.manualOnlyCount:0,
           nativeButtonCount:Number.isInteger(d.nativeButtonCount)?d.nativeButtonCount:0,
           unknownLaunchCount:Number.isInteger(d.unknownLaunchCount)?d.unknownLaunchCount:0,
           frameCount:Number.isInteger(d.frameCount)?d.frameCount:0,
@@ -624,7 +656,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     popupStatus(sender).then(respond,()=>respond({detail:'과정 홈 연결을 확인해 주세요.'}));
     return true;
   }
-  if (!['PORTAL_PLAYER_LOADED','START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;
+  if (!['RECHECK_CREDIT','PORTAL_PLAYER_LOADED','START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;
   if (message.type==='TEST_NOTIFICATION') {notifyEnd(null,true).then(respond);return true;}
   if (message.type==='STATUS') {
     read().then(async state=>{
@@ -642,6 +674,12 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     return true;
   }
   enqueue(async()=>{
+    if (message.type==='RECHECK_CREDIT') {
+      const state=await read();
+      if (state?.phase==='waiting' && state.creditUntil && sameHome(state,sender.tab) &&
+          sender.frameId===0 && Date.now()>=state.nextCreditCheck) await afterNativeClose(state);
+      return {ok:true};
+    }
     if (message.type==='START') await start(message,sender);
     if (message.type==='STOP') {
       const current=await read();
@@ -717,7 +755,7 @@ chrome.alarms.onAlarm.addListener(alarm=>{
 chrome.tabs.onCreated.addListener(tab=>enqueue(async()=>{
   const state=await read();
   if (!state||state.phase!=='opening'||tab.id===state.homeTab) return;
-  if (isNative(state) && tab.openerTabId===state.homeTab && state.nativeChildren.length<2) {
+  if (isNative(state) && tab.openerTabId===state.homeTab && !auxiliaryTab(tab) && state.nativeChildren.length<8) {
     state.nativeChildren.push(tab.id);
     await write(state);
   }
@@ -728,26 +766,45 @@ chrome.tabs.onCreated.addListener(tab=>enqueue(async()=>{
   }
 }).catch(()=>{}));
 async function afterNativeClose(state) {
-  // Only a refreshed, site-confirmed completion may trigger another lesson.
-  // Closing an unfinished video never counts as completing the lesson.
   const row=state.queue[state.index];
+  const now=Date.now();
+  const hold=message=>finish(state,message,'stopped',false,'check-completion');
   let home;
-  try { home=await messageTab(state.homeTab,{type:'SCAN_LESSONS'}); } catch {}
+  try {home=await messageTab(state.homeTab,{type:'SCAN_LESSONS'});} catch {}
   if (home?.reason==='login-required') return pauseForLogin(state);
-  if (!home?.ok || home.data.fingerprint!==state.fingerprint)
-    return finish(state,'과정 홈을 확인한 뒤 수동으로 시작해 주세요.','stopped',false,'check-completion');
-  if (home.data.dailyQuotaNotice) return stopForDailyLimit(state,'home-notice',null,state.fingerprint);
-  const done=home.data.rows.find(r=>r.number===row.number)?.complete;
-  if (!done) return finish(state,'완료 내역을 아직 확인할 수 없습니다. 과정 홈의 진도 반영을 확인한 뒤 수동으로 시작해 주세요.','stopped',false,'check-completion');
+  if (['survey','exam'].includes(home?.reason)) return finish(state,home.error,'stopped',false,home.reason);
+  if (home?.ok && home.data.fingerprint!==state.fingerprint) return hold('과정이 바뀌어 다음 차시를 열지 않았습니다.');
+  if (home?.data?.dailyQuotaNotice) return stopForDailyLimit(state,'home-notice',null,state.fingerprint);
+  if (!home?.ok || !home.data.rows.find(r=>r.number===row.number)?.complete) {
+    state.creditUntil??=now+30000;
+    if (now>=state.creditUntil) return hold('완료 내역을 확인할 수 없습니다. 진도 반영을 확인한 뒤 수동으로 시작해 주세요.');
+    state.playerTab=null;
+    state.nextCreditCheck=now+2500;
+    state.lastBeat=now;
+    await write(state);
+    return;
+  }
+  state.creditUntil=null;
   await record('portal-completion-confirmed',{chapterNumber:row.number});
-  const next=home.data.rows.find(r=>!r.complete);
+  const remaining=home.data.rows.filter(r=>!r.complete);
+  const next=remaining[0];
   if (!next) return finish(state,'차시 목록에서 완료를 확인했습니다. 수료 여부는 사이트에서 확인해 주세요.','done',false);
-  const expected=state.queue[state.index+1];
-  if (!expected?.native || next.manualOnly || next.unsupported || next.number!==expected.number ||
-      next.seconds!==expected.seconds || next.actionKind!==expected.actionKind ||
-      await currentDailyBlock(state.fingerprint))
-    return finish(state,'다음 차시를 확인한 후 수동 시작을 눌러 주세요.','stopped',false,'check-completion');
+  const learned=state.confirmedTemplate;
+  const verified=learned && next.shape===learned.shape && next.actionKind===learned.kind;
+  if (next.number<=row.number || next.unsupported || (next.manualOnly && !verified) ||
+      (!next.native && !next.chapter) || await currentDailyBlock(state.fingerprint))
+    return hold('다음 차시를 확인한 후 수동 시작을 눌러 주세요.');
+  // Rebuild from the live list, even if the old queue stopped at a manual row.
+  const tail=[];
+  for (const item of remaining) {
+    if (item.unsupported || (item.manualOnly &&
+        !(learned && item.shape===learned.shape && item.actionKind===learned.kind))) break;
+    tail.push(item);
+  }
   state.index++;
+  state.queue=state.queue.slice(0,state.index).concat(tail);
+  state.blockedChapterNumber=remaining[tail.length]?.number ?? null;
+  state.courseEnd=!state.blockedChapterNumber;
   state.nonce=home.nonce;
   await openCurrent(state);
 }

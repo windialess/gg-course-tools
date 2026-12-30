@@ -8,7 +8,7 @@ let diagnosticData = null;
 
 function label(stage) {
   return ({
-    OFF: '자동 감시 꺼짐', READY: '감시 예약됨', CLASSROOM_OPEN: '강의실 실행 중 · 클릭 금지',
+    LOGIN_REQUIRED:'로그인 확인 필요', OFF: '자동 감시 꺼짐', READY: '감시 예약됨', CLASSROOM_OPEN: '강의실 실행 중 · 클릭 금지',
     NEED_LIST: '학습목록 확인 필요', UNKNOWN_LIST: '목록 인식 실패',
     ACTIVE_INCOMPLETE: '기존 강좌 완료 대기',
     PREVIEW: '목록 검사 결과', CLICK_ATTEMPT: '클릭 실행 중', WAIT_CLASSROOM: '강의실 실행 대기', PORTAL_HOME:'인재개발원 과정 홈 확인',
@@ -98,11 +98,30 @@ async function refresh() {
       const {at,name,accepted} = state.lastSurveyNotice;
       notices.push(`마지막 설문 안내 ${formatTime(at)} · ${accepted ? '확인 버튼 처리' : '확인 실패'}${name ? ` · ${name}` : ''}`);
     }
-    if (state.surveyPending?.length) notices.push(`설문 직접 제출 필요: ${state.surveyPending.join(' / ')}`);
-    if (state.deferredCourses?.length) notices.push(`목록에서 사라져 보류: ${state.deferredCourses.map(x=>x.name).join(' / ')}`);
+
     if (state.lastNoticeError) notices.push(`안내 감지 참고: ${state.lastNoticeError.detail}`);
     const retrying = (state.retryQueue || []).filter(x=>x.notBefore > Date.now());
-    if (retrying.length) notices.push(`재시도 예정: ${retrying.map(x=>`${x.name} (${formatTime(x.notBefore)} 이후)`).join(' / ')}`);
+    const tasks=state.requiredTasks||[];
+    const surveys=new Set([...(state.surveyPending||[]),...tasks.filter(t=>t.kind==='survey').map(t=>t.name)]);
+    const exams=new Set(tasks.filter(t=>t.kind==='exam').map(t=>t.name));
+    const deferred=(state.deferredCourses||[]).filter(x=>x.date===today);
+    const holds=[
+      ...[...surveys].map(name=>'설문 확인 · '+name),
+      ...[...exams].map(name=>'시험·평가 확인 · '+name),
+      ...excluded.map(t=>'오늘 한도 · '+t.name),
+      ...deferred.map(t=>'목록 확인 · '+t.name),
+      ...retrying.map(t=>t.reason+' · '+t.name+' ('+formatTime(t.notBefore)+' 이후)')
+    ];
+    const list=state.lastCourses||[];
+    const done=new Set((state.completedCourses||[]).map(c=>c.name));
+    const unavailable=new Set([...tasks,...excluded,...deferred,...retrying].map(t=>t.name));
+    const complete=list.filter(c=>c.progress===100 || done.has(c.name)).length;
+    const next=list.filter(c=>c.hasStudyButton && !c.isMicrolearning && c.categoryKnown!==false &&
+      !unavailable.has(c.name) && !done.has(c.name) && c.progress<100 && (settings.resumeIncomplete || !c.progress) &&
+      state.activeCourse?.name!==c.name).length;
+    $('courseCounts').textContent='진도 완료 '+complete+' · 진행 예정 '+next;
+    $('holdSummary').textContent='보류 목록 '+holds.length+'건 · 설문 '+surveys.size+' · 평가 '+exams.size;
+    $('holdItems').textContent=holds.join('\n')||'보류 중인 강좌가 없습니다.';
     $('continuationInfo').textContent = notices.join('\n');
     $('stamp').textContent = state.checkedAt ? `상태 갱신 ${formatTime(state.checkedAt)}` : '검사 전';
     const count = Number(runtime.classroomCount ?? 0);
@@ -131,7 +150,7 @@ async function refresh() {
       blockingConditions, lastScanResult: state.lastScanResult,
       dailyExclusions: state.dailyExclusions, lastQuotaNoticeAt: state.lastQuotaNoticeAt,
       completedCourses:state.completedCourses, deferredCourses:state.deferredCourses,
-      surveyPending:state.surveyPending, lastSurveyNotice:state.lastSurveyNotice, lastNoticeError:state.lastNoticeError,
+      requiredTasks:state.requiredTasks, surveyPending:state.surveyPending, lastSurveyNotice:state.lastSurveyNotice, lastNoticeError:state.lastNoticeError,
       retryQueue:state.retryQueue, lastRecoveredPause:state.lastRecoveredPause, lastAutomaticError:state.lastAutomaticError,
       lastAutomaticCheckedAt: state.lastAutomaticCheckedAt,
       lastManualCheckedAt: state.lastManualCheckedAt,

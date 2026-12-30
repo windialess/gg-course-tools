@@ -74,7 +74,11 @@
     const inline=action || href.replace(/^javascript:/i,'');
     const name=inline.match(/^\s*(?:return\s+)?([\w$.]+)\s*\(/)?.[1] || '';
     const manualOnly=!/(?:study|learn|lrn|lesson|lecture|course|chapter|play|start|contents?|cntnts|openPop)/i.test(name);
-    return {native:true, manualOnly, actionKind: action ? 'inline' : /^javascript:/i.test(href) ? 'js-link' : 'control'};
+    // Compare structural signatures only within this enrollment. No arguments.
+    const simple=/^\s*(?:return\s+)?[\w$.]+\s*\([^();{}]*\)\s*;?\s*(?:return\s+false;?)?\s*$/i.test(inline);
+    const shape=simple && name.length<=64 && !/^(?:eval|open|window\.open|alert|confirm|print|location|setTimeout)$/i.test(name)
+      ? name.replace(/\d+/g,'#') : '';
+    return {native:true, manualOnly, shape, actionKind: action ? 'inline' : /^javascript:/i.test(href) ? 'js-link' : 'control'};
   }
 
   const lessonButtonLabel = button => (button.tagName === 'INPUT' ? button.value : button.textContent).replace(/\s/g, '');
@@ -130,18 +134,27 @@
       const timing = portal ? displayed(row) : descriptions.find(value => /학습\s*기준\s*시간/.test(value)) ?? row.textContent;
       if (portal && button && !launch) launch = portalAction(button, timing);
       const rawTime = timing.match(/학습\s*기준\s*시간\s*[:：]\s*((?:\d+\s*(?:시간|분|초)\s*)+)/)?.[1];
-      if (!launch || !rawTime) return { number, title, unsupported: true,
+      const completionDate = (portal ? timing : row.textContent).match(/완료\s*일자\s*[:：]\s*(\d{4}[-.]\d{2}[-.]\d{2})/)?.[1]?.replaceAll('.','-');
+      const complete = (portal && !!completionDate) || (!!button && lessonButtonLabel(button) === '복습하기');
+      if (!launch || !rawTime) return { number, title, complete, completionDate, unsupported: true,
         reason: !button ? 'button' : !launch ? 'launch' : 'duration' };
       let seconds;
       try { seconds = duration(rawTime); }
       catch { return { number, title, unsupported: true }; }
-      const completionDate = (portal ? timing : row.textContent).match(/완료\s*일자\s*[:：]\s*(\d{4}[-.]\d{2}[-.]\d{2})/)?.[1];
-      const complete = (portal && !!completionDate) || lessonButtonLabel(button) === '복습하기';
       controls?.set(number, button);
       return { number, title, ...launch, completionDate, seconds, complete };
     });
     if (rows.some(r=>r.native) && rows.some((r,i)=>r.number!==i+1))
       throw Error('차시 목록이 연속되지 않아 실행을 보류합니다.');
+    // A repeated JavaScript link on complete, numbered portal cards can
+    // use an opaque function name. Never execute its source ourselves.
+    if (portal) for (const row of rows) {
+      if (row.manualOnly && row.shape && row.actionKind==='js-link' &&
+          rows.some(other=>other!==row && other.shape===row.shape && other.actionKind===row.actionKind)) {
+        row.manualOnly=false;
+        row.structural=true;
+      }
+    }
     const known = rows.filter(row => !row.unsupported && !row.native);
     if (!rows.length || new Set(rows.map(r => r.number)).size !== rows.length ||
         new Set(known.map(r => r.chapter)).size !== known.length) throw Error('차시 목록을 확인할 수 없습니다.');
@@ -175,11 +188,40 @@
     return /(?:동영상|영상|플레이어|강의|콘텐츠|컨텐츠)[^.!?]{0,45}(?:재생\s*불가|재생할\s*수\s*없|불러오지\s*못|로딩\s*실패|재생\s*오류|재생\s*실패)/.test(t) ||
       /(?:오류|에러)[^.!?]{0,25}(?:발생|복구\s*불가)[^.!?]{0,30}(?:재생|플레이어)/.test(t);
   }
+  const dismissed=new WeakSet();
+  function homeNotice(doc,allowDismiss=false) {
+    const dialogs=[...doc.querySelectorAll('[role="alertdialog"], [role="dialog"], .modal, .swal2-popup, .ui-dialog, .layerPopup')]
+      .filter(visible);
+    if (doc.querySelector('input[type=password]')?.getClientRects().length ||
+        dialogs.some(d=>isLoginNotice(d.textContent))) return 'login';
+    if (dialogs.some(d=>isDailyQuotaNotice(d.textContent))) return 'quota';
+    for (const d of dialogs) {
+      const text=displayed(d);
+      const survey=/설문/.test(text);
+      const exam=/시험|평가|응시/.test(text);
+      if (!survey && !exam) continue;
+      if (/필수|응시한?\s*후|참여한?\s*후|해야\s*(?:만|합니다|다음|진행|학습|수료)|완료\s*후|미응시|미제출|먼저\s*(?:응시|참여|완료)|참여해\s*주세요|제출해\s*주세요/.test(text) &&
+          !/선택\s*사항|나중에\s*(?:참여|하기|응시)/.test(text)) return exam?'exam':'survey';
+    }
+    if (!dialogs.length) return null;
+    const d=dialogs[0];
+    if (allowDismiss && dialogs.length===1 && /설문|이벤트|공지사항/.test(displayed(d)) &&
+        !/필수|시험|평가|제출|응시|답변|진행\s*중|저장|포기/.test(displayed(d)) &&
+        !d.querySelector?.('form,input,textarea,select') && !dismissed.has(d)) {
+      const buttons=[...(d.querySelectorAll?.('button,[role="button"]')||[])].filter(b=>
+        visible(b) && !b.disabled && b.getAttribute('aria-disabled')!=='true' && !b.form &&
+        !b.getAttribute('href') && /^(?:나중에|나중에 하기|다음에|닫기)$/.test(displayed(b)));
+      if (buttons.length===1) { dismissed.add(d); buttons[0].click(); return 'dismissed'; }
+    }
+    return 'notice';
+  }
+
   const active = state => ['opening', 'waiting'].includes(state?.phase);
   const format = seconds => `${Math.floor(Math.max(0, seconds) / 60)}분 ${Math.ceil(Math.max(0, seconds) % 60)}초`;
   function describe(state, now = Date.now()) {
     if (!state) return '시작할 차시를 선택해 주세요.';
     const row = state.queue?.[state.index];
+    if (state.creditUntil) return row.number+'차시 완료 내역이 반영되기를 기다리고 있습니다.';
     if (state.phase === 'waiting' && row?.native && state.awaitingClose)
       return row.number+'차시 기준시간이 지났습니다. 사이트에서 학습을 마치고 강의창을 닫아 주세요. 완료가 확인되면 다음 차시를 엽니다.';
     if (state.phase === 'opening' && row?.native)
@@ -195,5 +237,5 @@
     return state.message || '중지됨';
   }
   const playerInfo = value => globalThis.LessonPlayerUrl?.(value) ?? null;
-  globalThis.LessonCore = {homeRoute, duration, scan, active, format, describe, playerInfo, isDailyQuotaNotice, isLoginNotice, isFatalPlayerNotice};
+  globalThis.LessonCore = {homeNotice, homeRoute, duration, scan, active, format, describe, playerInfo, isDailyQuotaNotice, isLoginNotice, isFatalPlayerNotice};
 })();

@@ -6,7 +6,7 @@
       url.searchParams.get('method')==='popStartNew') return;
   const token=crypto.randomUUID();
   function probe() {
-    let mediaCount=0, frameCount=0, signal='player-not-found';
+    let mediaCount=0, frameCount=0, ended=false, signal='player-not-found';
     const docs=[document];
     for (const doc of docs) {
       const dialogs=doc.querySelectorAll('[role="dialog"], [role="alertdialog"], .modal, .layerPopup, .ui-dialog, .swal2-popup');
@@ -19,6 +19,7 @@
         const rect=video.getBoundingClientRect();
         if (rect.width<240 || rect.height<135 || video.error || video.readyState<1) continue;
         mediaCount++;
+        ended=video.ended===true;
         signal='portal-video';
       }
       for (const frame of doc.querySelectorAll('iframe,frame')) {
@@ -31,12 +32,24 @@
         } catch { /* Cross-origin frames cannot confirm playback. */ }
       }
     }
-    return {ok:mediaCount===1,signal,mediaCount,frameCount};
+    return {ok:mediaCount===1,signal,mediaCount,frameCount,ended};
   }
   chrome.runtime.onMessage.addListener((message,_sender,respond)=>{
     if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(),documentToken:token});
   });
+  let announced=false;
   const ready=()=>chrome.runtime.sendMessage({type:'PORTAL_PLAYER_LOADED'}).catch(()=>{});
+  // Media in a nested frame may appear after the outer document is loaded.
+  function retry(i=0) {
+    const delays=[1000,1000,2000,3000,3000,3000,3000,3000,3000,3000,3000];
+    if (announced || i>=delays.length) return;
+    setTimeout(()=>{
+      const check=probe();
+      if (check.ok || check.signal==='login') { announced=true; ready(); }
+      else retry(i+1);
+    },delays[i]);
+  }
   document.addEventListener('loadedmetadata',ready,{capture:true,once:true});
   ready();
+  if (typeof setTimeout==="function") retry();
 })();
