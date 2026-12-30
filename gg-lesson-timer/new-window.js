@@ -24,7 +24,7 @@
       } catch {}
       if (!matches) return Reflect.apply(original, this, arguments);
       restore();
-      return Reflect.apply(original, this, [url, `lesson_timer_${crypto.randomUUID().replaceAll('-', '')}`, features]);
+      return Reflect.apply(original, this, [url, `lesson_timer_${/^[a-f0-9]{32}$/.test(detail.launchTag) ? detail.launchTag : crypto.randomUUID().replaceAll('-', '')}`, features]);
     }
     window.open = scopedOpen;
     release = restore;

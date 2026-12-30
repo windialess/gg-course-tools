@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {holdTask,reconcileHolds,retryDelay} from '../holds.js';
+import {queueRetry,holdTask,reconcileHolds,retryDelay} from '../holds.js';
 import {postLessonKind,isTrackedClassroom} from '../matcher.js';
 
 test('a pending survey survives unchanged progress until status changes',()=>{
@@ -28,4 +28,15 @@ test('post-lesson pages release a tracked tab, but an actual portal player still
   assert.equal(isTrackedClassroom({id:3,url},new Set([3])),false);
   assert.equal(isTrackedClassroom({id:9,url:'https://edu.gg.go.kr/study/player.do'},new Set()),true);
   assert.equal(postLessonKind('https://example.org/front/exam/start.do'),null);
+});
+
+test('a stuck course backs off independently, and progress resets its streak',()=>{
+  const state={retryQueue:[],activeCourse:{name:'A',clickedAt:5},handoff:{attempt:5,progress:50,chapter:3}};
+  for(let i=0;i<5;i++)queueRetry(state,'A','credit','진도 반영',100);
+  assert.equal(state.retryQueue.length,1);
+  assert.equal(state.retryQueue[0].notBefore,100+6*3600000);
+  state.handoff.progress=55;
+  queueRetry(state,'A','credit','진도 반영',200);
+  assert.equal(state.retryQueue[0].attempts,1);
+  assert.equal(state.retryQueue[0].notBefore,30200);
 });

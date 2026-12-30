@@ -25,7 +25,7 @@ function harness(){
     notifications:{create:async()=>{}},
     runtime:{getManifest:()=>({version:'0.2.9'}),onMessage:{addListener(){}},onStartup:{addListener(){}}}
   };
-  const ctx=vm.createContext({URL,Date:Clock,Intl,console,setTimeout,clearTimeout,chrome});
+  const ctx=vm.createContext({crypto,URL,Date:Clock,Intl,console,setTimeout,clearTimeout,chrome});
   ctx.globalThis=ctx;
   ctx.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(path.join(root,n),'utf8'),ctx,{filename:n}));
   vm.runInContext(fs.readFileSync(path.join(root,'background.js'),'utf8'),ctx,{filename:'background.js'});

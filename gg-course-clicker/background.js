@@ -1,5 +1,6 @@
 import { isClassroomUrl, isListUrl, isCourseHomeUrl, isLearningLauncherUrl, isTrackedClassroom, postLessonKind, pendingLearningTabs, describeLearningTabs } from './matcher.js';
-import { labels, released, retryDelay, holdTask, reconcileHolds } from './holds.js';
+import { mustWait, observeHandoff, waitMessage } from './handoff.js';
+import { labels, released, queueRetry, holdTask, reconcileHolds } from './holds.js';
 import { inspectCourseHome, inspectPortalScreen, readHomeFlow } from './courseHome.js';
 import { inspectListDocument } from './listPage.js';
 import { detectTabEffect } from './popupEffect.js';
@@ -256,9 +257,7 @@ async function syncAlarm() {
 
 function deferAttempt(state, name, settings, reason) {
   const delay = Math.max(180000, validInterval(settings.intervalMinutes) * 120000);
-  const previous = state.retryQueue.find(x => x.name === name);
-  state.retryQueue = [...state.retryQueue.filter(x => x.name !== name),
-    {name,notBefore:now()+Math.max(delay,retryDelay('retry',(previous?.attempts||0)+1)),reason,attempts:(previous?.attempts || 0)+1}].slice(-100);
+  queueRetry(state,name,'retry',reason,now(),delay);
 }
 
 async function portalHomes(tabs) {
@@ -299,7 +298,7 @@ function parkCurrent(state,snapshot,courses) {
     (active.homeId===id || (!active.homeId && v.matches)));
   const rows=courses.filter(c=>c.name===active.name);
   if (matches.length!==1 || rows.length!==1) return;
-  const {flow,complete}=matches[0][1];
+  const {flow,complete,quotaSource}=matches[0][1];
   const course=rows[0],name=course.name;
   if (flow==='survey' || flow==='exam') holdTask(state,course,flow);
   if (course.progress===100 || (complete && matches[0][1].matches)) {
@@ -308,11 +307,9 @@ function parkCurrent(state,snapshot,courses) {
   }
   if (flow==='quota') {
     state.dailyExclusions=[...state.dailyExclusions.filter(x=>x.name!==name),
-      {name,date:koreaDate(),reason:'confirmed_daily_limit'}];
+      {name,date:koreaDate(),reason:quotaSource==='course-completion-count'?'course_completion_count':'confirmed_daily_limit'}];
   } else if (!['survey','exam'].includes(flow)) {
-    const attempts=(state.retryQueue.find(x=>x.name===name)?.attempts||0)+1;
-    state.retryQueue=[...state.retryQueue.filter(x=>x.name!==name),
-      {name,attempts,reason:labels[flow],notBefore:now()+retryDelay(flow,attempts)}].slice(-100);
+    queueRetry(state,name,flow,labels[flow],now());
   }
   state.activeCourse=null;
 }
@@ -329,13 +326,20 @@ async function tabSnapshot(state,continueOnHold=false) {
     }
     all=fresh;
   }
+  // Losing a previously observed live panel during a transition cannot
+  // authorize a click. Keep the hold only while that home is still present.
+  const last=state.handoff;
+  if (last?.run && mustWait(last.flow) && !flows.has(last.homeId) &&
+      all.some(t=>t.id===last.homeId && (isCourseHomeUrl(t.url)||isLearningLauncherUrl(t.url)))) {
+    flows.set(last.homeId,{flow:'stale',run:last.run,updated:last.updated});
+  }
   const ids = new Set(state.classroomTabIds || []);
   const classrooms = all.filter(tab => isTrackedClassroom(tab, ids)).map(tab => tab.id);
   state.classroomTabIds = classrooms;
   const pending=new Set(pendingLearningTabs(all,state.classroomTabIds));
   for (const [id,{flow}] of flows) {
     const child=all.some(t=>t.openerTabId===id && !postLessonKind(t.pendingUrl||t.url));
-    if (child || ['running','checking','login','stopped','ready'].includes(flow)) pending.add(id);
+    if (child || mustWait(flow)) pending.add(id);
     else if (continueOnHold && released(flow)) pending.delete(id);
   }
   const pendingPlayers=[...pending];
@@ -353,11 +357,16 @@ async function blockOnLearningWindows(state, snapshots, detail) {
   if (snapshots.some(snapshot => snapshot.classrooms.length > 0)) {
     state.lastClassroomSeenAt = now();
     if (state.activeCourse) { state.activeCourse.seenClassroom = true; state.activeCourse.absenceSince = null; }
-    await setStatus(state, 'CLASSROOM_OPEN', detail);
+    await setStatus(state, 'CLASSROOM_OPEN', waitMessage(snapshots.at(-1),state.handoff) || detail);
     return true;
   }
   if (snapshots.some(snapshot => snapshot.pendingPlayers.length > 0)) {
     if (state.activeCourse) state.activeCourse.absenceSince = null;
+    const reason=waitMessage(snapshots.at(-1),state.handoff);
+    if (reason) {
+      await setStatus(state,'WAIT_CLASSROOM',reason);
+      return true;
+    }
     for (const snapshot of snapshots) {
       const homes=await portalHomes(snapshot.all);
       if (homes.size) {
@@ -493,6 +502,9 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
       reconcileHolds(state,result.courses);
     }
     if (afterReload.classrooms.length > 0) await watchOpenCourses(settings, state, afterReload.all);
+    // Read completion evidence even during cleanup. Never release tracking or
+    // issue a click until the independent browser checks below pass.
+    observeHandoff(state,afterReload,result?.ok?result.courses:[],now());
     if (beforeReload.classrooms.length > 0 && afterReload.classrooms.length === 0) {
       await scheduleCompletionCheck(state, settings);
     }
@@ -601,7 +613,7 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     // Popup permissions and storage writes above can yield long enough for a
     // timer to open the next lesson. Re-query after those awaits, before dispatch.
     const finalCheck = await tabSnapshot(state,settings.autoContinue);
-    if (finalCheck.classrooms.length > 0 || finalCheck.pendingPlayers.length > 0) {
+    if (finalCheck.classrooms.length > 0 || finalCheck.pendingPlayers.length > 0 || [...finalCheck.flows.values()].some(v=>v.flow==='login')) {
       state.activeCourse = previousActive;
       state.lastClickDiagnostic = {at:now(),result:'학습창 감지로 클릭 전달 취소',control:null};
       await blockOnLearningWindows(state, [finalCheck], '클릭 전달 직전 학습창 발견: 다음 강좌 실행 취소');
@@ -733,6 +745,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         settings,
         state,
         runtime: {
+          timerReports:[...flows.values()],
           classroomCount,
           pendingPlayerCount,
           portalHomeCount:homes.size,

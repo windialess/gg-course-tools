@@ -12,7 +12,7 @@
     h2{margin:0 0 8px;font-size:18px} #summary{color:#15549e;font-weight:600}
     #fold{float:right;padding:2px 7px;font-size:12px;background:white;color:#344663}
     section.folded{width:auto;padding:10px} .folded h2{display:inline;margin-right:12px;font-size:14px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.3.3 개선판</small></h2>
+    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.4.5 개선판</small></h2>
     <div id="body"><p id="summary"></p><p class="small"><strong>자동 시작 켜짐</strong> · 실행 방법을 확인한 차시만 시작합니다.</p>
     <p id="status" role="status"></p>
     <div id="manual-start" hidden>
@@ -48,6 +48,7 @@
   let autoStartAttempted = false;
   let starting = false;
   let dailyBlocked = false;
+  let dailyBlockSource = null;
   let optionsKey = '';
   let parked = '';
   const pendingSince = Date.now();
@@ -59,9 +60,18 @@
     quota:'이 강좌의 일일 학습 제한을 확인했습니다.',
     unsupported:'이 강좌는 자동 진행을 보류했습니다. 차시 목록과 버튼을 확인해 주세요.'
   };
-  function publish(reason) {
-    // Only a category is shared. No IDs, course names or lesson content.
-    if (host.dataset) host.dataset.ggFlow=reason;
+  function publish(reason, current=null) {
+    if (!host.dataset) return;
+    // Preserve the old guard for mixed installations. The new fields are
+    // advisory, with no tab IDs, launch tags, course keys or document tokens.
+    const busy=['transitioning','finishing','cleaning','verifying','cleanup_blocked'].includes(reason);
+    host.dataset.ggFlow=busy?'running':reason;
+    host.dataset.ggStage=reason;
+    host.dataset.ggQuotaSource=dailyBlocked ? dailyBlockSource||'' : '';
+    if (connected) host.dataset.ggUpdated=String(Date.now());
+    host.dataset.ggRun=current?.run?.id || '';
+    host.dataset.ggRemaining=String(current?.run?.players.filter(p=>!p.closed).length || 0);
+    host.dataset.ggChapter=String(current?.queue?.[current.index]?.number || 0);
   }
   const notice = (dismiss=false) => LessonCore.homeNotice(document,dismiss);
 
@@ -96,11 +106,14 @@
       const gate=notice();
       let flow='ready';
       if (gate==='login') flow='login';
+      else if (sameCourse && state.stopReason==='user') flow='stopped';
+      else if (sameCourse && state.stopReason==='cleanup-blocked') flow='cleanup_blocked';
+      else if (running && sameCourse && ['finishing','cleaning','verifying'].includes(state.phase)) flow=state.phase;
+      else if (running && sameCourse && state.transition) flow='transitioning';
       else if (running && sameCourse || starting) flow='running';
       else if (dailyBlocked || gate==='quota') flow='quota';
       else if (gate==='survey' || gate==='exam') flow=gate;
       else if (sameCourse && state.stopReason==='login-required') flow='login';
-      else if (sameCourse && state.stopReason==='user') flow='stopped';
       else if (gate) flow='notice';
       else if (sameCourse && state.phase==='done' || !firstPending) flow='done';
       else if (sameCourse && state.stopReason==='check-completion') flow='credit';
@@ -117,17 +130,19 @@
       if (['unsupported','notice'].includes(flow) && Date.now()-pendingSince>=30000) parked='unsupported';
       if (parked && ['ready','notice','unsupported'].includes(flow)) flow=parked;
       if (parked) autoStartAttempted=true;
-      publish((flow==='unsupported' || flow==='notice') && !parked ? 'checking' : flow);
+      publish((flow==='unsupported' || flow==='notice') && !parked ? 'checking' : flow,sameCourse?state:null);
       const canStartManually = !gate && connected && autoStartAttempted && !dailyBlocked && !running && !starting && available.length > 0;
       manualStart.hidden = !canStartManually;
       start.disabled = !canStartManually;
       select.disabled = !canStartManually;
       stop.hidden = !running || !sameCourse;
       stop.disabled = !connected || !running || !sameCourse;
-      let detail = (gate && flow!=='running' && labels[gate]) || connectionError || localError;
+      let detail = (gate && !running && flow!=='cleanup_blocked' && labels[gate]) || connectionError || localError;
       if (!detail) {
         if (parked && labels[parked] && !sameCourse && !running) detail=labels[parked];
-        else if (dailyBlocked) detail = '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
+        else if (dailyBlocked) detail = dailyBlockSource==='course-completion-count'
+          ? '과정 홈의 오늘 완료 차시 수가 표시된 한도에 도달했습니다. 내일 다시 확인할 수 있습니다.'
+          : '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
         else if (starting) detail = '강의창을 열고 있습니다…';
         else if (running && !sameCourse) detail = '다른 강좌에서 차시 타이머가 실행 중입니다.';
         else if (firstPending?.manualOnly && !running && !sameCourse) detail = firstPending.number + '차시를 선택하고 아래 수동 시작을 직접 눌러 주세요. 해당 차시의 학습하기 버튼을 한 번 누릅니다.';
@@ -143,7 +158,7 @@
       if (['survey','exam','quota'].includes(gate)) parked=gate;
       if ((!gate || gate==='notice') && Date.now()-pendingSince>=60000 && !LessonCore.active(state)) parked='unsupported';
       if (parked) autoStartAttempted=true;
-      publish(gate==='notice' ? parked || 'checking' : gate || parked || 'checking');
+      publish(gate==='login'?'login':LessonCore.active(state)?'running':gate==='notice' ? parked || 'checking' : gate || parked || 'checking');
       summary.textContent = provider + ' · 화면 확인 중';
       stop.hidden = true;
       stop.disabled = true;
@@ -184,8 +199,8 @@
       const controls = new Map();
       const loginNotice = hasVisibleNotice(LessonCore.isLoginNotice) || !!document.querySelector('input[type=password]')?.getClientRects().length;
       if (loginNotice) {respond({ok:false, reason:'login-required', error:'과정 홈 로그인 안내를 확인해 주세요.'}); return;}
-      const gate=notice(true);
-      if (gate && gate!=='quota') {
+      const gate=notice(!m.readOnly);
+      if (gate && gate!=='quota' && !(m.readOnly && ['survey','exam'].includes(gate))) {
         respond({ok:false,reason:gate,error:labels[gate] || '안내 창이 닫히는 중입니다.'});
         return;
       }
@@ -197,6 +212,10 @@
         respond({ok:false, reason:'daily-limit', error:'오늘의 일일 학습 한도 안내를 확인했습니다.'}); return;
       }
       if (m.nonce !== nonce || m.fingerprint !== data.fingerprint) throw Error('과정 홈이 바뀌었습니다.');
+      if (m.limitByCount && data.dailyLimit && data.completedToday >= data.dailyLimit) {
+        respond({ok:false,reason:'daily-count'});
+        return;
+      }
       const row = data.rows.find(r => r.number === m.row.number && r.chapter === m.row.chapter);
       if (!row || row.complete || row.seconds !== m.row.seconds) throw Error('차시 상태가 바뀌었습니다. 목록을 확인한 뒤 다시 시작해 주세요.');
       const button = controls.get(row.number);
@@ -213,11 +232,22 @@
         respond({ok:true});
         return;
       }
+      // Direct anchors bypass window.open. Only change the pre-validated
+      // target for the duration of this click, preserving the site's URL.
+      if (row.course && button.tagName==='A' && /^[a-f0-9]{32}$/.test(m.launchTag)) {
+        const target=button.getAttribute('target');
+        try {
+          button.setAttribute('target','lesson_timer_'+m.launchTag);
+          button.click();
+        } finally {button.setAttribute('target',target);}
+        respond({ok:true});
+        return;
+      }
       const requestId = crypto.randomUUID();
       let armed = false;
       const ack = event => {if(event.detail?.requestId === requestId) armed = true;};
       window.addEventListener('lesson-timer-new-window-armed', ack);
-      window.dispatchEvent(new CustomEvent('lesson-timer-arm-new-window', {detail:{requestId, chapter:row.chapter}}));
+      window.dispatchEvent(new CustomEvent('lesson-timer-arm-new-window', {detail:{requestId, chapter:row.chapter,launchTag:m.launchTag}}));
       window.removeEventListener('lesson-timer-new-window-armed', ack);
       if (!armed) throw Error('새 창 기능을 연결하지 못했습니다. 확장 프로그램과 과정 홈을 새로고침해 주세요.');
       button.click();
@@ -271,18 +301,22 @@
     try {
       const requested = snapshot();
       const reply = await Promise.race([
-        chrome.runtime.sendMessage({type:'STATUS',fingerprint:requested.fingerprint}),
+        chrome.runtime.sendMessage({type:'STATUS',nonce,fingerprint:requested.fingerprint}),
         new Promise((_, reject) => {timeout=setTimeout(() => reject(Error('status timeout')),4000);})
       ]);
       if (!reply?.ok) throw Error(reply?.error || 'status unavailable');
       const data = autoStartAttempted ? requested : snapshot();
       if (data.fingerprint !== requested.fingerprint) return;
       state = reply.state;
+      if (dailyBlocked && !reply.dailyBlocked && parked==='quota') parked='credit';
       dailyBlocked = !!reply.dailyBlocked;
+      dailyBlockSource = reply.dailyBlockSource;
       connected = true;
       connectionError = '';
       redraw = data;
-      if (state?.phase==='waiting' && state.creditUntil && state.fingerprint===data.fingerprint)
+      const checkingCredit = (state?.phase==='waiting' && state.creditUntil) ||
+        (state?.phase==='verifying' && state.run?.sequential && Date.now()>=state.run.nextAt);
+      if (checkingCredit && state.fingerprint===data.fingerprint)
         await chrome.runtime.sendMessage({type:'RECHECK_CREDIT',nonce});
       if (LessonCore.active(state)) autoStartAttempted=true;
       if (!autoStartAttempted && !parked && !LessonCore.active(state)) {
@@ -299,9 +333,10 @@
         const previousError = state?.phase === 'stopped' && !userStopped;
         const anotherCourse = state && state.fingerprint !== data.fingerprint;
         const next = data.rows.find(row => !row.complete);
-        if (!dailyBlocked && (anotherCourse || !['login-required','lesson-format-unknown','check-completion','existing-window'].includes(state?.stopReason)) && next && !next.unsupported && !next.manualOnly &&
+        if (!dailyBlocked && (anotherCourse || !['login-required','lesson-format-unknown','check-completion','existing-window','cleanup-blocked'].includes(state?.stopReason)) && next && !next.unsupported && !next.manualOnly &&
             (!state || (!LessonCore.active(state) && (anotherCourse || previousError))) && select.options.length) {
           redraw = null;
+          select.value=String(next.number);
           await startSelected();
         }
       }

@@ -322,7 +322,7 @@ test('initial player scan retries without another click when video arrives late'
   assert.equal(timers.length,0);
 });
 
-test('an ended video is closed only with site completion and its original document binding',async()=>{
+test('an already credited lesson still requires an ended video and its original document binding',async()=>{
   const f=fixture(native);
   await settle();
   const media={...video,ended:false};
@@ -347,4 +347,82 @@ test('an optional separate survey does not prevent attachment of the new video',
   await connect(f);
   assert.equal(f.session.lessonTimer.phase,'waiting');
   assert.equal(f.session.lessonTimer.playerTab,7);
+});
+
+test('five portal lessons with post-close credit: end, close, verify, then open once',async()=>{
+  const f=fixture({count:5,action:'',href:"javascript:opaque('private')"});
+  await settle();
+  const media={...video,ended:true,paused:true,currentTime:457,duration:457};
+  await connect(f,playerUrl,media);
+  const closed=[];
+  f.background.chrome.tabs.remove=async id=>closed.push(id);
+  await f.background.checkAlarm();
+  assert.deepEqual(closed,[],'before deadline');
+  f.session.lessonTimer.dueAt=Date.now()-1;
+  await f.background.checkAlarm();
+  assert.deepEqual(closed,[6]);
+  const report=await f.background.diagnosticReport();
+  assert.equal(report.portalLaunch.endCheck.siteComplete,false);
+  assert.equal(report.probes.player.playback.ended,true);
+  assert.equal(report.probes.player.playback.currentSeconds,457);
+  assert.equal(report.probes.player.playback.durationSeconds,457);
+  assert.doesNotMatch(JSON.stringify(report),/media-doc|1234567|private|documentToken|mediaId/);
+  await f.closeChild();
+  assert.deepEqual(f.clicked,[1]);
+  assert.ok(f.session.lessonTimer.creditUntil);
+  f.rows[0].textContent=f.rows[0].textContent.replace('완료일자 :','완료일자 : 2026-12-30');
+  f.session.lessonTimer.nextCreditCheck=0;
+  await f.poll();await f.poll();
+  assert.deepEqual(f.clicked,[1,2]);
+});
+
+test('paused at duration or still playing never substitutes for ended',async()=>{
+  const f=fixture(native);await settle();
+  const media={...video,ended:false,paused:true,currentTime:457,duration:457};
+  await connect(f,playerUrl,media);
+  const closed=[];
+  f.background.chrome.tabs.remove=async id=>closed.push(id);
+  f.session.lessonTimer.dueAt=Date.now()-1;
+  await f.background.checkAlarm();
+  assert.equal(f.session.lessonTimer.portalEnd.reason,'paused');
+  media.paused=false;f.session.lessonTimer.portalEnd.lastProgressAt=Date.now()-200000;
+  await f.background.checkAlarm();
+  assert.equal(f.session.lessonTimer.portalEnd.reason,'stalled');
+  assert.deepEqual(closed,[]);
+});
+
+test('a changed document or navigation prevents post-end removal',async()=>{
+  for(const kind of ['navigation','document','media','replay']){
+    const f=fixture(native);await settle();
+    await connect(f,playerUrl,{...video,ended:true});
+    const closed=[];
+    const api=f.background.chrome.tabs;
+    api.remove=async id=>closed.push(id);
+    const original=api.sendMessage;let reads=0;
+    api.sendMessage=async(id,msg)=>{
+      const r=await original(id,msg);
+      if(msg.type==='CHECK_PLAYER' && ++reads===2){
+        if(kind==='navigation')f.tabs.at(-1).pendingUrl='https://example.org/';
+        if(kind==='document')r.documentToken='changed';
+        if(kind==='media')r.mediaId=999;
+        if(kind==='replay')r.ended=false;
+      }
+      return r;
+    };
+    f.session.lessonTimer.dueAt=Date.now()-1;
+    await f.background.checkAlarm();
+    assert.deepEqual(closed,[],kind);
+    assert.deepEqual(f.clicked,[1]);
+  }
+});
+
+test('portal close failures are bounded and never treated as site credit',async()=>{
+  const f=fixture(native);await settle();await connect(f,playerUrl,{...video,ended:true});
+  let attempts=0;
+  f.background.chrome.tabs.remove=async()=>{attempts++;throw Error('dialog');};
+  f.session.lessonTimer.dueAt=Date.now()-1;
+  for(let i=0;i<6;i++)await f.background.checkAlarm();
+  assert.equal(attempts,3);
+  assert.deepEqual(f.clicked,[1]);
+  assert.equal(f.session.lessonTimer.portalEnd.reason,'close-failed');
 });

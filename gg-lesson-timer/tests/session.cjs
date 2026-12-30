@@ -1,0 +1,299 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const path=require('node:path');
+const root=path.join(__dirname,'..');
+function harness(count=4, legacy=false) {
+  let now=1700000000000, ctx;
+  class Clock extends Date {constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}}
+  const session={},local={},listeners={},alarms=new Map(),closed=[],checks={},fail=new Set();
+  const event=name=>({addListener:fn=>listeners[name]=fn});
+  const area=obj=>({
+    get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,structuredClone(obj[k])])),
+    set:async values=>Object.assign(obj,structuredClone(values)),remove:async key=>delete obj[key]
+  });
+  const home={id:10,url:'https://smartlearning.hunet.co.kr/Home/Index_9242.aspx'};
+  const tabs={10:home,90:{id:90,openerTabId:10,url:'https://edu.gg.go.kr/front/survey/SurveyAction.do'}};
+  const data={fingerprint:'private-fp',title:'private-title',rows:Array.from({length:count},(_,i)=>
+    ({number:i+5,chapter:'0'+(5+i),seconds:20,course:'TEST',complete:false}))};
+  const chrome={
+    storage:{session:area(session),local:area(local)},
+    tabs:{query:async()=>structuredClone(Object.values(tabs)),get:async id=>structuredClone(tabs[id]),
+      sendMessage:async(id,m)=>{
+        if(id===10 && m.type==='SCAN_LESSONS')return {ok:true,nonce:'nonce',data:structuredClone(data)};
+        if(id===10 && m.type==='OPEN_LESSON')return {ok:true};
+        if(m.type==='CHECK_PLAYER')return checks[id];
+        throw Error('no reply');
+      },
+      remove:async id=>{
+        if(fail.has(id))throw Error('dialog');
+        assert.ok(tabs[id]); closed.push(id); delete tabs[id];
+      },onCreated:event('created'),onRemoved:event('removed')},
+    alarms:{create:async(k,v)=>alarms.set(k,v),clear:async k=>alarms.delete(k),onAlarm:event('alarm')},
+    action:{setBadgeText:async()=>{}},notifications:{create:async()=>{}},
+    runtime:{getURL:String,getManifest:()=>({version:'0.4.5'}),onMessage:event('message'),onStartup:event('startup')}
+  };
+  function restart() {
+    ctx=vm.createContext({chrome,URL,crypto,Date:Clock,Intl,console,setTimeout,clearTimeout});
+    ctx.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(path.join(root,n),'utf8'),ctx,{filename:n}));
+    ctx.importScripts('background.js');
+  }
+  restart();
+  const state=()=>session.lessonTimer;
+  const send=(msg,tab=home)=>new Promise(resolve=>listeners.message(msg,{tab,url:tab.url,frameId:0},resolve));
+  async function start(manual=false, startNumber=5) {
+    const result=await send({type:'START',nonce:'nonce',startNumber,manual});
+    if (legacy && result.ok) delete state().run.sequential;
+    return result;
+  }
+  async function open({tag,opener=10,id=20+state().index,media={}}={}) {
+    const s=state(),row=s.queue[s.index];
+    assert.equal(s.phase,'opening');
+    const tab=tabs[id]={id,openerTabId:opener,status:'complete',url:'https://study.hunet.co.kr/Study/Main.aspx?courseCd=TEST&chapterNo='+row.chapter};
+    listeners.created(tab);
+    checks[id]={ok:true,signal:'matching-frame',documentToken:'private-token-'+id,launchTag:tag??s.launchTag,mediaId:1,ended:true,duration:20,currentTime:20,...media};
+    const result=await send({type:'PLAYER_READY',...checks[id]},tab);
+    assert.ok(result.ok,result.error);
+    assert.equal(state().phase,'waiting');
+  }
+  async function tick(seconds=30){now+=seconds*1000;await ctx.checkAlarm();}
+  return {local,checkpoint:()=>'lesson-checkpoint-'+ctx.courseToken(data.fingerprint),session,state,closed,tabs,checks,fail,data,alarms,start,open,tick,restart,send,
+    report:()=>ctx.diagnosticReport(),removed:async id=>{delete tabs[id];await listeners.removed(id);}};
+}
+
+test('5–8: late home credit, four fresh players, only the session windows close',async()=>{
+  const h=harness(4,true); await h.start();
+  for(let i=0;i<4;i++) {
+    await h.open();
+    if(i===3)h.data.progress=100;
+    await h.tick();
+  }
+  assert.equal(h.state().phase,'done');
+  assert.deepEqual(h.closed,[22,21,20,23]);
+  assert.deepEqual(Object.keys(h.tabs),['10','90']);
+  const r=await h.report();
+  assert.equal(r.session.remaining,0);
+  assert.equal(r.session.players.length,4);
+  assert.doesNotMatch(JSON.stringify(r),/private-|TEST|launchTag|documentToken/);
+});
+test('a confirmed successor closes only credited previous lessons',async()=>{
+  const h=harness(2,true);await h.start();await h.open();h.data.rows[0].complete=true;
+  await h.tick();assert.deepEqual(h.closed,[]);
+  await h.open();assert.deepEqual(h.closed,[20]);
+  await h.removed(20);assert.equal(h.state().phase,'waiting');
+  h.data.rows[1].complete=true;await h.tick();
+  assert.equal(h.state().phase,'done');
+});
+test('failed removal survives worker restart and does not double close',async()=>{
+  const h=harness(1,true);await h.start();await h.open();h.data.progress=100;h.fail.add(20);
+  await h.tick();assert.equal(h.state().phase,'cleaning');
+  h.restart();h.fail.clear();await h.tick(1);assert.deepEqual(h.closed,[]);
+  await h.tick(29);await h.tick();assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'done');
+});
+test('credit delay does not imply success or restart the player',async()=>{
+  const h=harness(1,true);await h.start();await h.open();await h.tick();
+  assert.equal(h.state().phase,'verifying');await h.tick();
+  h.data.progress=100;await h.tick(60);
+  assert.equal(h.state().phase,'done');assert.deepEqual(h.closed,[20]);
+});
+test('missing credit ends in a bounded hold, never done',async()=>{
+  const h=harness(1,true);await h.start();await h.open();
+  for (const seconds of [30,30,60,180]) await h.tick(seconds);
+  assert.equal(h.state().stopReason,'check-completion');
+  assert.equal(h.alarms.size,0);
+});
+for(const kind of ['manual','navigated','document','opener','failed'])test(kind+' window is protected, manual closure resolves hold',async()=>{
+  const h=harness(1,true);await h.start();await h.open(kind==='manual'?{tag:'unrelated'}:{});
+  if(kind==='document')h.checks[20].documentToken='new-document';
+  if(kind==='navigated')h.tabs[20].pendingUrl='https://example.org/';
+  if(kind==='opener')h.tabs[20].openerTabId=99;
+  if(kind==='failed')h.fail.add(20);
+  h.data.progress=100;
+  for (const seconds of [30,60,60,180,180]) await h.tick(seconds);
+  assert.deepEqual(h.closed,[]);
+  assert.equal(h.state().stopReason,'cleanup-blocked');
+  await h.removed(20);assert.equal(h.state().stopReason,'check-completion');
+});
+test('manual stop while retrying cancels pending cleanup',async()=>{
+  const h=harness(1,true);await h.start();await h.open();h.fail.add(20);await h.tick();
+  await h.send({type:'STOP',fingerprint:h.data.fingerprint});h.fail.clear();await h.tick();
+  assert.equal(h.state().stopReason,'user');assert.deepEqual(h.closed,[]);
+});
+test('progress is posted after the final player closes, three earlier windows drain on recheck',async()=>{
+  const h=harness(4,true);await h.start();
+  for(let i=0;i<4;i++){await h.open();await h.tick();}
+  assert.deepEqual(h.closed,[23]);assert.equal(h.state().phase,'cleaning');
+  h.data.progress=100;h.restart();await h.tick();
+  assert.deepEqual(h.closed,[23,22,21,20]);assert.equal(h.state().phase,'done');
+});
+test('old persistent stops never block fresh automatic runs after browser restart',async()=>{
+  for (const reason of ['user','interrupted']) {
+    const h=harness();await h.start();await h.open();
+    h.local[h.checkpoint()]={reason,at:Date.now()};
+    delete h.session.lessonTimer;delete h.tabs[20];h.restart();
+    h.data.rows[0].complete=true;
+    const result=await h.send({type:'STATUS',nonce:'nonce',fingerprint:h.data.fingerprint});
+    assert.equal(result.state,null);
+    assert.equal((await h.start(false,6)).ok,true);
+    assert.equal(h.state().queue[0].number,6);
+    assert.equal(h.state().phase,'opening');
+    assert.deepEqual(h.closed,[]);
+  }
+});
+test('stop remains on this document only and an existing player prevents duplicates',async()=>{
+  const h=harness();await h.start();await h.open();
+  await h.send({type:'STOP',fingerprint:h.data.fingerprint});
+  const status=nonce=>h.send({type:'STATUS',nonce,fingerprint:h.data.fingerprint});
+  assert.equal((await status('nonce')).state.stopReason,'user');
+  assert.equal((await status('fresh')).state,null);
+  await h.start();
+  assert.equal(h.state().stopReason,'existing-window');
+  assert.deepEqual(h.closed,[]);
+});
+test('sleep time is excluded and the current document is checked before resuming',async()=>{
+  const h=harness(1);await h.start();await h.open();const due=h.state().dueAt;
+  await h.tick(600);assert.equal(h.state().dueAt,due+600000);
+  assert.equal(h.state().phase,'waiting');assert.deepEqual(h.closed,[]);
+});
+
+test('popup without opener needs a matching per-request tag and an observed creation',async()=>{
+  for (const [tag,owned] of [[undefined,true],['wrong',false]]) {
+    const h=harness(1);await h.start();await h.open({opener:null,tag});
+    h.data.progress=100;await h.tick();
+    assert.deepEqual(h.closed,owned?[20]:[]);
+  }
+});
+test('a conflicting opener cannot be overridden by a matching tag',async()=>{
+  const h=harness(1);await h.start();await h.open({opener:44});h.data.progress=100;await h.tick();
+  assert.deepEqual(h.closed,[]);
+});
+
+test('the single-window flow credits 5–8 in order, defers 9 at 4/4 and resets in Seoul', async()=>{
+  const h=harness(8);
+  h.data.dailyLimit=4;
+  const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date(h.state().lastBeat));
+  await h.start();
+  for (let i=0;i<4;i++) {
+    await h.open();
+    await h.tick();
+    assert.equal(h.state().phase,'verifying');
+    assert.equal(h.state().index,i);
+    assert.equal(Object.keys(h.tabs).length,2,'only home and survey remain');
+    h.data.rows[i].complete=true;
+    h.data.rows[i].completionDate=today();
+    h.data.completedToday=i+1;
+    h.data.progress=Math.floor((5+i)*100/12);
+    await h.tick(3);
+  }
+  assert.deepEqual(h.closed,[20,21,22,23]);
+  assert.equal(h.state().stopReason,'daily-limit');
+  const report=await h.report();
+  assert.equal(report.dailyBlock.signal,'course-completion-count');
+  assert.equal(report.dailyBlock.confirmed,false);
+  assert.equal(report.session.progress,66);
+  assert.equal(report.session.players.at(-1).completionDate,today());
+  assert.equal((await h.start(false,9)).ok,false);
+  await h.tick(86400);
+  h.data.completedToday=0;
+  assert.equal((await h.start(false,9)).ok,true);
+  assert.equal(h.state().queue[0].number,9);
+});
+
+test('a pre-existing dated daily limit blocks the first open',async()=>{
+  const h=harness(8);
+  Object.assign(h.data,{completedToday:4,dailyLimit:4});
+  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date(1700000000000));
+  for (const row of h.data.rows.splice(0,4)) {
+    row.number-=4;
+    row.chapter=String(row.number);
+    row.complete=true;
+    row.completionDate=today;
+    h.data.rows.push(row);
+  }
+  h.data.rows.sort((a,b)=>a.number-b.number);
+  assert.equal((await h.start(false,9)).ok,true);
+  assert.equal(h.state().stopReason,'daily-limit');
+  assert.equal(h.alarms.size,0);
+});
+
+test('owned frame closes at deadline even with unavailable or paused media',async()=>{
+  for (const media of [{mediaId:undefined,ended:undefined},{paused:true,ended:false}]) {
+    const h=harness(2);await h.start();await h.open({media});await h.tick();
+    assert.deepEqual(h.closed,[20]);
+    assert.equal(h.state().index,0);
+    assert.equal(h.state().phase,'verifying');
+    h.data.rows[0].complete=true;await h.tick(3);
+    assert.equal(h.state().phase,'opening');
+    assert.equal(h.state().queue[h.state().index].number,6);
+  }
+});
+
+test('after a manual stop, diagnostics read new credit without opening another window',async()=>{
+  const h=harness(2);h.data.progress=41;await h.start();await h.open();
+  await h.send({type:'STOP',fingerprint:h.data.fingerprint});
+  await h.removed(20);
+  h.data.progress=50;h.data.rows[0].complete=true;
+  const report=await h.report();
+  assert.equal(report.session.progress,50);
+  assert.equal(report.sessionProgressSource,'live-home');
+  assert.equal(report.session.players[0].credited,true);
+  assert.equal(h.state().stopReason,'user');
+  assert.equal(h.state().index,0);
+});
+
+test('replacement document during the final probe never closes the window',async()=>{
+  const h=harness(2);await h.start();await h.open();
+  const state=h.state();
+  state.phase='cleaning';
+  state.run.players[0].elapsed=true;
+  h.checks[20].documentToken='replacement';
+  await h.tick();
+  assert.equal(h.state().run.players[0].reason,'changed-document');
+  assert.deepEqual(h.closed,[]);
+});
+
+test('a verified close with missing credit holds the same lesson across worker restart',async()=>{
+  const h=harness(2);await h.start();await h.open();await h.tick();
+  assert.deepEqual(h.closed,[20]);
+  h.restart();
+  for (const seconds of [3,10,30,60,180]) await h.tick(seconds);
+  assert.equal(h.state().stopReason,'check-completion');
+  assert.equal(h.state().index,0);
+  assert.equal(h.state().run.players[0].credited,false);
+  assert.deepEqual(h.closed,[20]);
+});
+
+for (const mode of ['never played','paused midway','still playing','ended early']) {
+  test(mode+' closes only at lesson duration plus ten seconds across worker restart',async()=>{
+    const h=harness(2);
+    await h.start();
+    await h.open({media:{ended:false,paused:mode==='never played',currentTime:0,duration:311}});
+    const start=h.state().startedAt;
+    await h.tick(10);
+    if (mode!=='never played') Object.assign(h.checks[20],{
+      currentTime:mode==='ended early'?311:8,paused:mode!=='still playing',ended:mode==='ended early'
+    });
+    await h.tick(10);
+    h.restart();
+    await h.tick(9);
+    assert.equal(h.state().dueAt,start+30000);
+    assert.deepEqual(h.closed,[]);
+    await h.tick(1);
+    assert.deepEqual(h.closed,[20]);
+    assert.equal(h.state().phase,'verifying');
+    assert.equal(h.state().index,0);
+    h.data.rows[0].complete=true;
+    await h.tick(3);
+    assert.equal(h.state().phase,'opening');
+    assert.equal(h.state().index,1);
+  });
+}
+
+test('auto start cannot skip an earlier unfinished row after progress changes',async()=>{
+  const h=harness();
+  assert.equal((await h.start(false,6)).ok,false);
+  assert.equal(h.state(),undefined);
+  assert.equal((await h.start(true,6)).ok,true);
+  assert.equal(h.state().queue[0].number,6);
+});

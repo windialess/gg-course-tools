@@ -235,3 +235,32 @@ test('a parked assessment releases only its own course and never covers a runnin
   assert.equal(h.data.state.requiredTasks[0].kind,'exam');
   assert.equal(h.data.state.completedCourses.length,0);
 });
+
+test('100% home and survey, 3 residual Hunet windows and a missing row: wait, then launch exactly one next course',async()=>{
+  const name='강좌 A (2026 - 71)';
+  const h=await harness('handoff',{courses:[row('B'),row('C')],state:{
+    activeCourse:{name,homeId:2,clickedAt:1,seenClassroom:true}
+  },extraTabs:[{...home,title:'강좌 A',status:'complete',openerTabId:1},
+    {id:3,openerTabId:2,url:'https://edu.gg.go.kr/front/survey/SurveyAction.do?method=applyFrame'},
+    ...[4,5,6].map(id=>({id,openerTabId:2,url:'https://study.hunet.co.kr/Study/Main.aspx',status:'complete'}))]});
+  const panel={ggFlow:'running',ggStage:'cleaning',ggRun:crypto.randomUUID(),ggUpdated:String(Date.now()),ggRemaining:'3',ggChapter:'8'};
+  const execute=chrome.scripting.executeScript;
+  chrome.scripting.executeScript=async req=>{
+    if(req.target.tabId!==2)return execute(req);
+    const probe=Function('document','args','return ('+req.func.toString()+')(...args)');
+    return [{result:probe({URL:home.url,title:'강좌 A',body:{innerText:'현재 진도율 : 100%'},getElementById:()=>({dataset:panel})},req.args)}];
+  };
+  await h.send({type:'RUN_ONCE'});
+  assert.equal(h.data.state.handoff.progress,100);
+  assert.equal(h.data.state.handoff.remaining,3);
+  assert.equal(h.data.state.handoff.run,panel.ggRun);
+  assert.match(h.data.state.detail,/100%.*3개/);
+  assert.deepEqual(h.attempts,[]);
+  h.tabs.splice(-3);
+  panel.ggStage='verifying';
+  await h.send({type:'RUN_ONCE'});assert.deepEqual(h.attempts,[]);
+  panel.ggStage=panel.ggFlow='done';panel.ggRemaining='0';
+  await h.send({type:'RUN_ONCE'});
+  assert.equal(h.data.state.completedCourses[0].source,'course_home_100');
+  assert.equal(h.tabs.find(t=>t.id===3).openerTabId,2);
+});

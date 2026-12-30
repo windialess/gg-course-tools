@@ -6,7 +6,35 @@
   const currentLesson = globalThis.LessonCore?.playerInfo(location.href);
   if (!currentLesson) return;
   const token = crypto.randomUUID();
+  const launchTag=/^lesson_timer_([a-f0-9]{32})$/.exec(globalThis.name)?.[1];
   let reported = false;
+  const mediaIds = new WeakMap();
+  let nextMediaId = 0;
+  function inspectPlayback() {
+    const documents = [document];
+    const visibleMedia = [];
+    for (const doc of documents) {
+      for (const element of doc.querySelectorAll('video, audio')) {
+        const bounds=element.getBoundingClientRect?.();
+        if (!bounds || bounds.width===0 || bounds.height===0 || element.readyState<1 || element.error ||
+            !Number.isFinite(element.duration) || element.duration<=0) continue;
+        visibleMedia.push(element);
+      }
+      for (const frame of doc.querySelectorAll('iframe[src], frame[src]')) {
+        if (documents.length>=8) break;
+        try {
+          const bounds=frame.getBoundingClientRect();
+          const nested=frame.contentDocument;
+          if (bounds.width>=240 && bounds.height>=135 && nested && !documents.includes(nested)) documents.push(nested);
+        } catch { /* Frame playback is unavailable outside this document's origin. */ }
+      }
+    }
+    if (visibleMedia.length!==1) return {};
+    const media=visibleMedia[0];
+    if (!mediaIds.has(media)) mediaIds.set(media, ++nextMediaId);
+    return {mediaId:mediaIds.get(media),ended:media.ended===true,paused:media.paused===true,
+      currentTime:media.currentTime,duration:media.duration};
+  }
   const knownFrames = new Set(['/Study/Module/Main.aspx','/Mov/Player/Default.aspx','/Study/Mov/JWplayer.aspx']);
   function probe() {
     const dialogs = [...document.querySelectorAll('[role="alertdialog"], [role="dialog"], .modal, .swal2-popup, .ui-dialog, .layerPopup')];
@@ -44,14 +72,14 @@
     return {ok:false, signal:'player-not-found', mediaCount:0, frameCount:frames.length};
   }
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-    if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(), documentToken:token});
+    if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(), ...inspectPlayback(), launchTag, documentToken:token});
   });
   let attempts = 0;
   async function report() {
     if (reported) return;
     const check = probe();
     if (check.ok) {
-      try {await chrome.runtime.sendMessage({type:'PLAYER_READY', signal:check.signal, documentToken:token}); reported = true;} catch {}
+      try {await chrome.runtime.sendMessage({type:'PLAYER_READY', launchTag, signal:check.signal, documentToken:token}); reported = true;} catch {}
     } else if (check.signal === 'login') {
       try {await chrome.runtime.sendMessage({type:'LOGIN_NOTICE',source:'player-probe'}); reported = true;} catch {}
     } else if (attempts % 5 === 0) {

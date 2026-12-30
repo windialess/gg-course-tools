@@ -1,4 +1,4 @@
-importScripts('player-url.js', 'core.js', 'diagnostics.js');
+importScripts('player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js');
 const KEY = 'lessonTimer';
 const HEARTBEAT = 'lesson-heartbeat';
 const DEADLINE = 'lesson-deadline';
@@ -45,7 +45,7 @@ async function courseBlocks() {
   const today=todaySeoul();
   const blocks={};
   for (const [key,block] of Object.entries(data[COURSE_BLOCKS_KEY]||{})) {
-    if (block?.date===today && block.confirmed===true && block.reason==='daily-limit') blocks[key]=block;
+    if (block?.date===today && (block.confirmed===true || block.signal==='course-completion-count') && block.reason==='daily-limit') blocks[key]=block;
   }
   if (Object.keys(data[COURSE_BLOCKS_KEY]||{}).length!==Object.keys(blocks).length) {
     await chrome.storage.local.set({[COURSE_BLOCKS_KEY]:blocks});
@@ -116,6 +116,22 @@ async function closeQuotaPlayer(tabId, expected=null, attempt=0) {
     return false;
   }
 }
+async function stopForDisplayedLimit(state, data) {
+  const date=todaySeoul();
+  const usage=HunetSequence.quota(data,date);
+  const key=courseToken(state.fingerprint);
+  if (!usage || !key) return false;
+  const blocks=await courseBlocks();
+  if (!blocks[key]?.confirmed) {
+    blocks[key]={date,reason:'daily-limit',confirmed:false,signal:'course-completion-count',observedAt:Date.now()};
+    await chrome.storage.local.set({[COURSE_BLOCKS_KEY]:blocks});
+  }
+  await record('daily-count-reached',{count:usage.count,limit:usage.limit,reason:'current-course'});
+  await finish(state,'과정 홈에서 오늘 '+usage.count+'/'+usage.limit+'차시 완료를 확인했습니다. 다음 차시는 내일 다시 확인합니다.',
+    'stopped',false,'daily-limit');
+  return true;
+}
+
 async function stopForDailyLimit(state, signal='site-notice', detectedPlayerTabId=null, fingerprint=state?.fingerprint) {
   if (!['site-notice','home-notice'].includes(signal)) {
     await record('quota-estimate-ignored',{reason:'not-explicit-notice'});
@@ -179,7 +195,7 @@ async function finish(state, message, phase='stopped', closeOnError=true, stopRe
     const result=await notifyEnd(state);
     if (!result.ok) {state.message+='\nChrome/운영체제의 알림 설정을 확인해 주세요.';await write(state);}
   }
-  if (!isNative(state) && (phase==='done' || (phase==='stopped'&&closeOnError)) && !state.closeAttempted) {
+  if (!state.run && !isNative(state) && (phase==='done' || (phase==='stopped'&&closeOnError)) && !state.closeAttempted) {
     state.closeAttempted=true;await write(state);
     try {
       const tabId=state.playerTab??state.previousPlayerTab;
@@ -262,15 +278,18 @@ async function openCurrent(state) {
   const transitioning=state.index>0;
   state.creditUntil=null;
   state.awaitingClose=false;
+  state.portalEnd=null;
   state.nativeChildren=[];
   state.nativeChapter=null;
-  if (isNative(state)) {
+  if (isNative(state) || state.run?.sequential) {
     const tabs=await chrome.tabs.query({});
-    if (tabs.some(tab=>!auxiliaryTab(tab) && (tab.openerTabId===state.homeTab || isPlayer(tab.url)))) {
-      await finish(state,'열려 있는 강의창을 확인해 주세요. 중복 실행을 막기 위해 새 차시를 열지 않았습니다.','stopped',false,'existing-window');
+    if (tabs.some(tab=>!auxiliaryTab(tab) && (isPlayer(tab.pendingUrl||tab.url) ||
+        (tab.openerTabId===state.homeTab && (isNative(state) || !tab.url || tab.url==='about:blank'))))) {
+      await finish(state,'이미 열려 있는 강의창이 있습니다. 창에서 재생을 확인하세요. 강의창을 닫은 뒤 과정 홈에서 진도를 확인하고 수동 시작을 눌러 주세요.','stopped',false,'existing-window');
       return;
     }
   }
+  if (state.run) state.launchTag=crypto.randomUUID().replaceAll('-','');
   state.phase='opening';state.openedAt=Date.now();
   state.transition=transitioning ? {checks:0, waitSeconds:60, recheckIntervalSeconds:30, maxChecks:TRANSITION_RECHECKS} : null;
   state.dueAt=state.openedAt+(transitioning ? TRANSITION_WAIT_MS : OPEN_TIMEOUT);
@@ -283,13 +302,18 @@ async function openCurrent(state) {
   await chrome.alarms.create(DEADLINE,{when:state.dueAt});
   let reply;
   try {
-    reply=await messageTab(state.homeTab,{type:'OPEN_LESSON',nonce:state.nonce,fingerprint:state.fingerprint,row});
+    reply=await messageTab(state.homeTab,{type:'OPEN_LESSON',launchTag:state.launchTag,limitByCount:!!state.run?.sequential,nonce:state.nonce,fingerprint:state.fingerprint,row});
   } catch {
     await record('open-no-ack',{reason:'home-reloading'});
     // The page may have reloaded while handling its click. Never click twice.
     return;
   }
   if (!reply?.ok) {
+    if (reply?.reason==='daily-count') {
+      const fresh=await messageTab(state.homeTab,{type:'SCAN_LESSONS',readOnly:true});
+      if (fresh?.ok && fresh.data.fingerprint===state.fingerprint && await stopForDisplayedLimit(state,fresh.data)) return;
+      return finish(state,'과정 홈의 일일 학습 가능 수를 다시 확인해 주세요.','stopped',false,'check-completion');
+    }
     if (reply?.reason === 'daily-limit') {await stopForDailyLimit(state,'home-notice',null,state.fingerprint);return;}
     if (reply?.reason === 'login-required') {await pauseForLogin(state);return;}
     await record('open-rejected',{reason:'home-validation'});
@@ -308,6 +332,8 @@ async function start(message,sender) {
     throw Error('강좌가 변경되었습니다. 현재 과정 홈을 확인해 주세요.');
   if (await currentDailyBlock(snapshot.data.fingerprint)) throw Error('이 강좌에 오늘 학습 제한 안내가 표시되어 자동 진행을 중단했습니다. 해당 강좌의 학습 가능 여부를 확인해 주세요.');
   const chosen=snapshot.data.rows.find(r=>r.number===message.startNumber&&!r.complete&&!r.unsupported);
+  if (!message.manual && chosen !== snapshot.data.rows.find(row=>!row.complete))
+    throw Error('차시 진도가 변경되었습니다. 과정 홈을 새로고침해 주세요.');
   if (!chosen) throw Error('미완료 차시를 선택해 주세요.');
   if (chosen.manualOnly && message.manual!==true) throw Error('실행 방식을 확인하려면 수동 시작을 눌러 주세요.');
   if (snapshot.data.dailyQuotaNotice) {
@@ -317,19 +343,20 @@ async function start(message,sender) {
   const remaining=snapshot.data.rows.filter(r=>!r.complete&&r.number>=chosen.number);
   const unsupportedIndex=remaining.findIndex((row,i)=>row.unsupported || (i>0 && row.manualOnly));
   const queue=unsupportedIndex<0 ? remaining : remaining.slice(0,unsupportedIndex);
-  // A course home completion count can be stale or not represent the site's
-  // actual per-day quota. It is useful for diagnosis, NOT a block/queue cap.
-  // The learning site remains responsible for enforcing its real limit.
-  if (snapshot.data.dailyLimit && snapshot.data.completedToday >= snapshot.data.dailyLimit) {
-    await record('quota-estimate-ignored',{
-      reason:'course-list-count-only',limit:snapshot.data.dailyLimit,count:snapshot.data.completedToday
-    });
-  }
   if (!queue.length||queue.some(r=>!Number.isInteger(r.seconds)||r.seconds<=0)) throw Error('학습기준시간이 유효하지 않습니다.');
   const state={phase:'opening',title:snapshot.data.title,fingerprint:snapshot.data.fingerprint,
     homeTab:sender.tab.id,provider:route.kind,nonce:snapshot.nonce,queue,courseEnd:queue.at(-1).number===snapshot.data.rows.at(-1).number,
     blockedChapterNumber:unsupportedIndex<0 ? null : remaining[unsupportedIndex].number,
     index:0,lastBeat:Date.now()};
+  if (route.kind==='hunet') {
+    state.run={...PlayerSession.create(),sequential:true};
+    if (HunetSequence.quota(snapshot.data,todaySeoul()) && await stopForDisplayedLimit(state,snapshot.data)) return;
+  }
+  if (snapshot.data.dailyLimit && snapshot.data.completedToday >= snapshot.data.dailyLimit) {
+    await record('quota-estimate-ignored',{
+      reason:'course-list-count-only',limit:snapshot.data.dailyLimit,count:snapshot.data.completedToday
+    });
+  }
   await write(state);await record('start',{chapterNumber:chosen.number,count:queue.length});
   await chrome.alarms.create(HEARTBEAT,{periodInMinutes:0.5});
   await openCurrent(state);
@@ -345,7 +372,7 @@ function matchesCurrentLesson(state, info) {
   const course=state.course || row.course;
   return !!info && info.chapter===row.chapter && (!course || course===info.course);
 }
-async function attachPlayer(state,tab,documentId,documentToken,signal) {
+async function attachPlayer(state,tab,documentId,documentToken,signal,launchTag) {
   const native=isNative(state);
   const info=native ? nativePlayer(state,tab) : LessonCore.playerInfo(tab.url);
   if (native) {
@@ -367,18 +394,20 @@ async function attachPlayer(state,tab,documentId,documentToken,signal) {
   state.phase='waiting';state.playerTab=tab.id;
   if (state.transition) {await record('transition-confirmed',{chapterNumber:row.number,result:'ok',attempt:state.transition.checks});state.transition=null;}
   state.playerDocument=documentId||null;state.playerToken=documentToken||null;state.playerSignal=signal;
+  if (state.run) PlayerSession.attach(state,tab,launchTag);
   state.startedAt=Date.now();state.lastBeat=Date.now();
   state.playerVerifiedAt=state.startedAt;
   state.dueAt=state.startedAt+(row.seconds+STUDY_BUFFER_SECONDS)*1000;
   await write(state);await chrome.alarms.create(DEADLINE,{when:state.dueAt});
+  if (state.run && !state.run.sequential && state.index>0) await Settlement.tidyPrevious(state);
   await record('player-attached',{chapterNumber:row.number,...LessonDiag.tabPath(tab.url),signal});
   return true;
 }
 async function playerReady(message,sender) {
   const state=await read();
   if (!LessonCore.active(state)||!isPlayer(sender.url)||sender.frameId!==0) return;
-  if (state.phase==='waiting') return;
-  if (!await attachPlayer(state,sender.tab,sender.documentId,message.documentToken,message.signal||'ready')) {
+  if (state.phase!=='opening') return;
+  if (!await attachPlayer(state,sender.tab,sender.documentId,message.documentToken,message.signal||'ready',message.launchTag)) {
     await record('player-not-matched',{reason:'course-or-tab-mismatch'});
   }
 }
@@ -397,15 +426,23 @@ async function recoverOpeningPlayer(state) {
     const check=await messageTab(tab.id,{type:'CHECK_PLAYER'});
     if (check?.signal==='login') {
       await pauseForLogin(state);
-    } else if (check?.ok && await attachPlayer(state,tab,null,check.documentToken,check.signal||'recovered')) {
+    } else if (check?.ok && await attachPlayer(state,tab,null,check.documentToken,check.signal||'recovered',check.launchTag)) {
       await record('player-recovered',{result:'ok'});
     } else await record('player-pending',{reason:check?.signal||'media-not-ready'});
   } catch {await record('player-check-unavailable',{reason:'content-script-missing'});}
 }
 async function checkAlarm() {
   const state=await read();if (!LessonCore.active(state)) return;
+  if (HunetSequence.active(state)) return HunetSequence.resume(state);
+  if (Settlement.active(state)) return Settlement.resume(state);
   const now=Date.now();
-  if (now<state.lastBeat||now-state.lastBeat>90000) return finish(state,'절전 또는 긴 실행 지연이 감지되어 중지했습니다.');
+  const wake=LessonRecovery.wake(state,now);
+  if (wake==='stop') return finish(state,'절전 또는 긴 실행 지연이 감지되어 중지했습니다.','stopped',false);
+  if (wake==='verify') {
+    await write(state);
+    await chrome.alarms.create(DEADLINE,{when:state.dueAt});
+    await record('resume-check',{reason:'unobserved-time-excluded'});
+  }
   if (state.creditUntil) return afterNativeClose(state);
   let home;
   try {home=await messageTab(state.homeTab,{type:'SCAN_LESSONS'});} catch {}
@@ -428,10 +465,17 @@ async function checkAlarm() {
     await stopForDailyLimit(state,'home-notice',null,state.fingerprint);
     return;
   }
+  if (state.run) {
+    PlayerSession.observe(state,home);
+    if (wake==='verify' && state.run.allComplete) {
+      // Do not count sleep as study or start another lesson after site completion.
+      return finish(state,'절전 복귀 후 진도 완료가 확인됐습니다. 열려 있는 창을 확인해 주세요.','stopped',false,'check-completion');
+    }
+  }
   if (state.phase==='opening') await recoverOpeningPlayer(state);
   if (!LessonCore.active(state)) return;
+  let check;
   if (state.phase==='waiting') {
-    let check;
     try {
       const player=await chrome.tabs.get(state.playerTab);
       const info=LessonCore.playerInfo(player.url);
@@ -467,8 +511,13 @@ async function checkAlarm() {
     state.playerSignal=check.signal;
     state.playerVerifiedAt=verifiedAt;
     state.playerCheckFailures=0;
+    if (state.run && !state.run.sequential && state.index>0) {
+      await Settlement.tidyPrevious(state);
+      if (!LessonCore.active(state)) return;
+    }
   }
-  state.lastBeat=now;await write(state);
+  state.lastBeat=now;
+  await write(state);
   if (now<state.dueAt) return;
   if (state.phase==='opening') {
     if (state.transition) {
@@ -491,30 +540,19 @@ async function checkAlarm() {
     return finish(state,'첫 차시 강의창을 2분 동안 확인하지 못했습니다. 팝업 차단·강의 유형을 확인하고 진단 파일을 저장해 주세요.',
       'stopped',true,state.nativeChildren?.length?'video':'error');
   }
-  if (isNative(state)) {
-    // Require actual site completion plus a finished, still-bound video.
-    // The onRemoved path re-scans the home again before moving on.
-    const row=state.queue[state.index];
-    if (home.data.rows.some(r=>r.number===row.number && r.complete) && state.playerSignal==='portal-video') {
-      try {
-        const tab=await chrome.tabs.get(state.playerTab);
-        const check=await messageTab(tab.id,{type:'CHECK_PLAYER'});
-        if (nativePlayer(state,tab)?.portal && check.ok && check.ended===true &&
-            check.documentToken===state.playerToken && check.signal==='portal-video') {
-          await chrome.tabs.remove(tab.id);
-          return;
-        }
-      } catch {await record('portal-close-deferred',{reason:'player-unavailable'});}
-    }
-    state.awaitingClose=true;
-    await write(state);
-    return;
+  if (isNative(state)) return PortalEnd.handle(state,home,check);
+  if (state.run?.sequential) return HunetSequence.begin(state,check);
+  if (state.run) {
+    const p=state.run.players.at(-1);
+    if (!p || p.tab!==state.playerTab || p.index!==state.index) throw Error('실행 창 기록을 확인할 수 없습니다.');
+    p.elapsed=true;
   }
   await record('timer-elapsed',{chapterNumber:state.queue[state.index].number});
-  if (state.index+1>=state.queue.length && state.blockedChapterNumber) {
+  if (!state.run && state.index+1>=state.queue.length && state.blockedChapterNumber) {
     await record('lesson-format-unknown',{chapterNumber:state.blockedChapterNumber});
     return finish(state,`${state.blockedChapterNumber}차시의 버튼 또는 기준시간을 확인할 수 없습니다. 과정 홈에서 해당 차시를 확인해 주세요.`,'stopped',false,'lesson-format-unknown');
   }
+  if (state.run && state.index+1>=state.queue.length) return Settlement.begin(state);
   if (state.index+1>=state.queue.length) return finish(state,
     state.courseEnd===false?'이번 타이머 예약이 끝났습니다. 실제 학습 완료 여부는 과정 홈에서 확인해 주세요.':'마지막 차시의 예약 시간이 지났습니다. 실제 수료 여부는 과정 홈에서 확인해 주세요.','done');
   state.index+=1;await openCurrent(state);
@@ -557,6 +595,7 @@ async function diagnosticReport(home=null) {
   await logging;
   const last=await read();
   const state=home && (!home.fingerprint || home.fingerprint!==last?.fingerprint) ? null : last;
+  const liveSession=state?.run ? await HunetSequence.refresh(state) : false;
   const events=(await chrome.storage.local.get(LessonDiag.KEY))[LessonDiag.KEY]||[];
   const dailyBlock=await currentDailyBlock(home ? home.fingerprint : state?.fingerprint);
   const blockedCourseCount=Object.keys(await courseBlocks()).length;
@@ -566,11 +605,13 @@ async function diagnosticReport(home=null) {
     extensionVersion:chrome.runtime.getManifest().version,
     note:'Full URLs/query parameters, account and course identifiers, cookies, passwords, page text, and video data are intentionally excluded.',
     state:LessonDiag.stateSummary(state),
+    session:PlayerSession.summary(state?.run),
+    sessionProgressSource:state?.run ? (liveSession?'live-home':'last-snapshot') : null,
     dailyBlocked:!!dailyBlock,
     blockScope:'current-course',
     blockedCourseCount,
     dailyBlock:dailyBlock ? {
-      date:dailyBlock.date,confirmed:true,signal:dailyBlock.signal,
+      date:dailyBlock.date,confirmed:dailyBlock.confirmed,signal:dailyBlock.signal,
       observedAt:new Date(dailyBlock.observedAt).toISOString()
     } : null,
     localDate:todaySeoul(),
@@ -609,13 +650,15 @@ async function diagnosticReport(home=null) {
           loginNotice:!!d.loginNotice,
           unsupportedCount:Number.isInteger(d.unsupportedCount)?d.unsupportedCount:0
         } : {
-          ok:!!d.ok,signal:d.signal,mediaCount:d.mediaCount||0,frameCount:d.frameCount||0
+          ok:!!d.ok,signal:d.signal,mediaCount:d.mediaCount||0,frameCount:d.frameCount||0,
+          playback:PortalEnd.snapshot(d)||PlayerSession.playback(d)
         };
       } catch {report.probes[key]={message:'script-not-responding'};}
     } catch {report.tabs[key]={error:'tab-unavailable'};}
   }
   if (isNative(state)) {
-    report.portalLaunch={childCount:state.nativeChildren?.length||0};
+    report.portalLaunch={childCount:state.nativeChildren?.length||0,
+      awaitingClose:!!state.awaitingClose,creditPending:!!state.creditUntil,endCheck:state.portalEnd||null};
     try {
       const children=(await chrome.tabs.query({})).filter(t=>state.nativeChildren?.includes(t.id));
       if (children.length===1 && nativePlayer(state,children[0]) && !report.probes.player) {
@@ -664,8 +707,12 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       const block=await currentDailyBlock(fingerprint);
       // Preserve the single running timer lock, but never expose an old
       // stopped course as the current course's status.
-      const relevant=LessonCore.active(state) || state?.fingerprint===fingerprint;
-      respond({ok:true,state:relevant?state:null,dailyBlocked:!!block});
+      const relevant=LessonCore.active(state) || (state?.fingerprint===fingerprint &&
+        (!state?.run || state.homeTab===sender.tab?.id || state.stopReason==='user'));
+      // A stop belongs to the current home document. Reloads scan fresh progress.
+      const previousStop=state?.phase==='stopped' && message.nonce && message.nonce!==state.nonce;
+      const visible=relevant && !previousStop ? state : null;
+      respond({ok:true,state:visible,dailyBlocked:!!block,dailyBlockSource:block?.signal||null});
     }).catch(error=>respond({ok:false,error:error.message}));
     return true;
   }
@@ -676,8 +723,11 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   enqueue(async()=>{
     if (message.type==='RECHECK_CREDIT') {
       const state=await read();
-      if (state?.phase==='waiting' && state.creditUntil && sameHome(state,sender.tab) &&
-          sender.frameId===0 && Date.now()>=state.nextCreditCheck) await afterNativeClose(state);
+      if (sender.frameId!==0 || !sameHome(state,sender.tab)) return {ok:true};
+      if (state?.phase==='verifying' && HunetSequence.active(state) && Date.now()>=state.run.nextAt)
+        await HunetSequence.resume(state);
+      if (state?.phase==='waiting' && state.creditUntil && Date.now()>=state.nextCreditCheck)
+        await afterNativeClose(state);
       return {ok:true};
     }
     if (message.type==='START') await start(message,sender);
@@ -776,6 +826,7 @@ async function afterNativeClose(state) {
   if (home?.ok && home.data.fingerprint!==state.fingerprint) return hold('과정이 바뀌어 다음 차시를 열지 않았습니다.');
   if (home?.data?.dailyQuotaNotice) return stopForDailyLimit(state,'home-notice',null,state.fingerprint);
   if (!home?.ok || !home.data.rows.find(r=>r.number===row.number)?.complete) {
+    if (!state.creditUntil) await record('portal-credit-wait',{chapterNumber:row.number});
     state.creditUntil??=now+30000;
     if (now>=state.creditUntil) return hold('완료 내역을 확인할 수 없습니다. 진도 반영을 확인한 뒤 수동으로 시작해 주세요.');
     state.playerTab=null;
@@ -810,10 +861,34 @@ async function afterNativeClose(state) {
 }
 chrome.tabs.onRemoved.addListener(tabId=>enqueue(async()=>{
   const s=await read();
-  if (s?.phase==='waiting' && isNative(s) && s.playerTab===tabId) return afterNativeClose(s);
+  if (s?.run) {
+    const entry=PlayerSession.pending(s.run).find(p=>p.tab===tabId);
+    if (entry) {
+      entry.closed='gone';
+      await write(s);
+      if (s.run.sequential && LessonCore.active(s) && s.playerTab===tabId) {
+        s.playerTab=null;
+        await record('hunet-window-closed',{chapterNumber:entry.number});
+        return HunetSequence.settle(s);
+      }
+      if (!LessonCore.active(s)) await HunetSequence.refresh(s);
+      if (s.stopReason==='cleanup-blocked' && !PlayerSession.pending(s.run).length) {
+        s.stopReason='check-completion';
+        s.message='남은 강의창이 닫혔습니다. 학습목록에서 진도를 재확인합니다.';
+      }
+      await write(s);
+    }
+    if (Settlement.active(s) && tabId!==s.homeTab) return;
+  }
+  if (s?.phase==='waiting' && isNative(s) && s.playerTab===tabId) {
+    s.awaitingClose=false;
+    await record('portal-window-closed',{chapterNumber:s.queue[s.index].number});
+    return afterNativeClose(s);
+  }
   if (LessonCore.active(s)&&(s.homeTab===tabId||s.playerTab===tabId)) await finish(s,'과정 홈 또는 강의창이 닫혀 중지했습니다.');
 }).catch(fail));
 chrome.runtime.onStartup.addListener(()=>enqueue(async()=>{
   await record('browser-startup',{reason:'restart'});
-  await finish(await read(),'Chrome을 다시 열어 중지했습니다.','stopped',false);
+  const s=await read();
+  if (LessonCore.active(s)) await checkAlarm();
 }).catch(fail));

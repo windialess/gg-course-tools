@@ -53,16 +53,25 @@ export function readHomeFlow(expectedName) {
   const hunet=u.origin==='https://smartlearning.hunet.co.kr' && u.pathname==='/Home/Index_9242.aspx';
   if (!portal && !hunet) return null;
   const root=document.getElementById?.('lesson-timer-panel');
-  const flow=root?.dataset?.ggFlow;
+  const ds=root?.dataset || {};
+  let flow=ds.ggFlow;
+  const extended=['transitioning','cleaning','finishing','verifying','cleanup_blocked'];
+  if (flow==='running' && extended.includes(ds.ggStage)) flow=ds.ggStage;
+  const updated=Number(ds.ggUpdated);
+  const run=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(ds.ggRun)?ds.ggRun:null;
+  const count=v=>/^\d{1,5}$/.test(v)?Number(v):null;
+  if (run && (!Number.isFinite(updated) || Math.abs(Date.now()-updated)>180000) &&
+      (flow==='running' || extended.includes(flow))) flow='stale';
   const text=(document.body?.innerText||'').replace(/\s+/g,' ');
   const name=(expectedName||'').replace(/\s*\(\d{4}\s*-\s*\d+\)$/, '').trim();
-  const matches=!!name && (text.includes(name) || document.title===name);
+  const matches=!!name && (document.title?.trim()===name || (portal && text.includes(name)));
   const values=new Set([...text.matchAll(/현재\s*진도율\s*[:：]\s*(100|[1-9]?\d)\s*%/g)].map(m=>Number(m[1])));
   const complete=values.size===1 && values.has(100);
   const loggedOut=document.querySelector?.('input[type=password]')?.getClientRects().length ||
     [...(document.querySelectorAll?.('[role=dialog], [role=alertdialog], .modal, .layerPopup')||[])]
       .some(el=>el.getClientRects().length && /중복\s*로그인|세션.{0,15}만료/.test(el.textContent));
   if (loggedOut) return {flow:'login'};
-  if (!['running','checking','stopped','ready','login','survey','exam','quota','done','credit','retry','video','unsupported'].includes(flow)) return null;
-  return {flow,matches,complete};
+  if (![...extended,'stale','running','checking','stopped','ready','login','survey','exam','quota','done','credit','retry','video','unsupported'].includes(flow)) return null;
+  return {flow,matches,complete,quotaSource:flow==='quota' && ds.ggQuotaSource==='course-completion-count'?'course-completion-count':null,progress:values.size===1?[...values][0]:null,
+    run,updated:Number.isFinite(updated)?updated:null,chapter:count(ds.ggChapter),remaining:count(ds.ggRemaining)};
 }

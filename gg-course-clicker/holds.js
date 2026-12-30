@@ -22,3 +22,17 @@ export function holdTask(state,course,kind) {
   state.requiredTasks=[...state.requiredTasks.filter(t=>t.name!==name||t.kind!==kind),
     {name,progress,kind,listSignal}].slice(-150);
 }
+
+// Reset the failure streak on actual progress, a new chapter or a new cause.
+// Repeated unchanged attempts cool down for up to six hours.
+export function queueRetry(state, name, kind, reason, now, minimum=0) {
+  const previous=state.retryQueue.find(t=>t.name===name);
+  const evidence=state.handoff?.attempt===state.activeCourse?.clickedAt ? state.handoff : null;
+  const progress=evidence?.progress ?? state.activeCourse?.startProgress ?? null;
+  const chapter=evidence?.chapter ?? null;
+  const same=previous && previous.reason===reason && previous.progress===progress && previous.chapter===chapter;
+  const attempts=same?previous.attempts+1:1;
+  const delay=Math.max(minimum,retryDelay(kind,attempts),attempts>=5?21600000:0);
+  state.retryQueue=[...state.retryQueue.filter(t=>t.name!==name),
+    {name,attempts,progress,chapter,reason,notBefore:now+delay}].slice(-100);
+}

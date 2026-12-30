@@ -147,6 +147,7 @@ async function refresh() {
       generatedAt: new Date().toISOString(),
       settings,
       stage: state.stage, detail: state.detail, paused: state.paused,
+      handoff:state.handoff, timerReports:runtime.timerReports, nextAutomaticCheckAt:runtime.nextAutomaticCheckAt,
       blockingConditions, lastScanResult: state.lastScanResult,
       dailyExclusions: state.dailyExclusions, lastQuotaNoticeAt: state.lastQuotaNoticeAt,
       completedCourses:state.completedCourses, deferredCourses:state.deferredCourses,

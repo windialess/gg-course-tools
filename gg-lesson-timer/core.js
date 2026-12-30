@@ -135,7 +135,7 @@
       if (portal && button && !launch) launch = portalAction(button, timing);
       const rawTime = timing.match(/학습\s*기준\s*시간\s*[:：]\s*((?:\d+\s*(?:시간|분|초)\s*)+)/)?.[1];
       const completionDate = (portal ? timing : row.textContent).match(/완료\s*일자\s*[:：]\s*(\d{4}[-.]\d{2}[-.]\d{2})/)?.[1]?.replaceAll('.','-');
-      const complete = (portal && !!completionDate) || (!!button && lessonButtonLabel(button) === '복습하기');
+      const complete = !!completionDate || (!!button && lessonButtonLabel(button) === '복습하기');
       if (!launch || !rawTime) return { number, title, complete, completionDate, unsupported: true,
         reason: !button ? 'button' : !launch ? 'launch' : 'duration' };
       let seconds;
@@ -167,7 +167,8 @@
     const dailyLimit = Number(doc.body.textContent.match(/1일\s*최대\s*(\d+)차시/)?.[1]) || null;
     const today = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Seoul'}).format(new Date());
     const completedToday = rows.filter(r => r.complete && r.completionDate === today).length;
-    return {title, fingerprint, rows, dailyLimit, completedToday};
+    const values=new Set([...(doc.body.innerText||'').matchAll(/현재\s*진도율\s*[:：]\s*(100|[1-9]?\d)\s*%/g)].map(m=>Number(m[1])));
+    return {title, fingerprint, rows, dailyLimit, completedToday,progress:values.size===1?[...values][0]:null};
   }
   // Match an explicit *error notice*, never a neutral '1일 최대 N차시' guideline.
   function isDailyQuotaNotice(text) {
@@ -216,14 +217,28 @@
     return 'notice';
   }
 
-  const active = state => ['opening', 'waiting'].includes(state?.phase);
+  const active = state => ['opening', 'waiting','finishing','cleaning','verifying'].includes(state?.phase);
   const format = seconds => `${Math.floor(Math.max(0, seconds) / 60)}분 ${Math.ceil(Math.max(0, seconds) % 60)}초`;
   function describe(state, now = Date.now()) {
     if (!state) return '시작할 차시를 선택해 주세요.';
     const row = state.queue?.[state.index];
+    if (state.phase==='finishing') return '마지막 차시의 학습 상태를 확인하고 있습니다.';
+    if (state.phase==='cleaning') return state.message || '이번 실행에서 연 강의창을 정리하고 있습니다.';
+    if (state.phase==='verifying') return state.message || '과정 홈에서 실제 진도 반영을 확인하고 있습니다.';
     if (state.creditUntil) return row.number+'차시 완료 내역이 반영되기를 기다리고 있습니다.';
-    if (state.phase === 'waiting' && row?.native && state.awaitingClose)
-      return row.number+'차시 기준시간이 지났습니다. 사이트에서 학습을 마치고 강의창을 닫아 주세요. 완료가 확인되면 다음 차시를 엽니다.';
+    if (state.phase === 'waiting' && row?.native && state.awaitingClose) {
+      const messages={
+        'waiting-video':'영상 종료를 기다립니다. 종료가 확인되면 강의창을 닫고 진도를 확인합니다.',
+        paused:'영상이 일시정지 상태입니다. 강의창에서 재생을 계속해 주세요.',
+        stalled:'영상 시간이 3분 이상 변하지 않았습니다. 재생 상태를 확인해 주세요.',
+        closing:'영상이 끝나 강의창을 닫고 있습니다.',
+        recheck:'강의창 종료 상태를 다시 확인하겠습니다.',
+        'close-failed':'창을 자동으로 닫지 못했습니다. 학습을 마쳤다면 강의창만 닫아 주세요.',
+        'binding-changed':'연결된 영상이나 창이 변경됐습니다. 강의창을 확인해 주세요.',
+        'row-changed':'차시 목록이 변경됐습니다. 과정 홈을 확인해 주세요.'
+      };
+      return row.number+'차시 · '+(messages[state.portalEnd?.reason] || '학습을 마친 뒤 강의창을 닫아 주세요. 완료가 확인되면 다음 차시를 엽니다.');
+    }
     if (state.phase === 'opening' && row?.native)
       return row.number+'차시 학습하기를 요청했습니다. 새 강의창과 재생 화면을 확인하고 있습니다. 창이 없으면 팝업 허용 여부를 확인해 주세요. (최대 2분)';
     if (state.phase === 'opening') return state.transition ?
