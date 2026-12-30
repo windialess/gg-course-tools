@@ -7,7 +7,7 @@
     :host { all:initial; position:fixed; left:18px; top:50%; transform:translateY(-50%); max-height:calc(100vh - 36px); overflow:auto; z-index:2147483647; }
     section {width:min(300px, calc(100vw - 80px));padding:20px;background:#fff;color:#182133;border:1px solid #dce1e8;border-radius:16px;box-shadow:0 8px 32px #15233930;font:14px/1.5 -apple-system,sans-serif}
     h2{margin:0 0 8px;font-size:18px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><h2>차시 이동 타이머 <small class="small">v0.2.11</small></h2>
+    </style><section aria-label="차시 이동 타이머"><h2>차시 이동 타이머 <small class="small">v0.2.12 개선판</small></h2>
     <p class="small"><strong>자동 시작 켜짐</strong> · 과정 홈을 열면 자동으로 시작을 시도합니다.</p>
     <p id="status" role="status"></p>
     <div id="manual-start" hidden>
@@ -35,15 +35,16 @@
   let starting = false;
   let dailyBlocked = false;
   let optionsKey = '';
-  const snapshot = () => LessonCore.scan(document);
-  function hasVisibleQuotaNotice() {
+  const snapshot = controls => LessonCore.scan(document, controls);
+  function hasVisibleNotice(predicate) {
     return [...document.querySelectorAll('[role="alertdialog"], [role="dialog"], .modal, .swal2-popup, .ui-dialog, .layerPopup')]
-      .some(el => el.getClientRects().length && LessonCore.isDailyQuotaNotice(el.textContent));
+      .some(el => el.getClientRects().length && predicate(el.textContent));
   }
   function render() {
     try {
       const data = snapshot();
-      const available = data.rows.filter(r => !r.complete);
+      const firstPending = data.rows.find(row => !row.complete);
+      const available = data.rows.filter(row => !row.complete && !row.unsupported);
       const key = JSON.stringify(available);
       if (key !== optionsKey) {
         const previous = select.value;
@@ -67,7 +68,8 @@
         if (dailyBlocked) detail = '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
         else if (starting) detail = '강의창을 열고 있습니다…';
         else if (running && !sameCourse) detail = '다른 강좌에서 차시 타이머가 실행 중입니다.';
-        else if (sameCourse) detail = LessonCore.describe(state);
+        else if (sameCourse || state?.stopReason === 'login-required') detail = LessonCore.describe(state);
+        else if (firstPending?.unsupported) detail = firstPending.number + '차시의 버튼 또는 기준시간을 확인할 수 없습니다. 과정 화면을 확인해 주세요.';
         else if (!available.length) detail = '미완료 차시가 없습니다.';
         else detail = autoStartAttempted ? '이어가려면 차시를 선택하고 수동 시작을 누르세요.' : '자동 시작을 준비하고 있습니다…';
       }
@@ -81,20 +83,26 @@
   chrome.runtime.onMessage.addListener((m, _sender, respond) => {
     if (m?.type === 'DIAG_HOME') {
       let scanOk = false, rowCount = 0, data = null;
-      try {data = snapshot(); scanOk = true; rowCount = data.rows.length;} catch {}
-      const buttons = [...document.querySelectorAll('.cyberList a.goStudy')];
+      const controls = new Map();
+      try {data = snapshot(controls); scanOk = true; rowCount = data.rows.length;} catch {}
+      const buttons = [...controls.values()];
       respond({scanOk, rowCount, buttonCount:buttons.length,
         visibleButtonCount:buttons.filter(b => !!b.getClientRects().length).length,
         dailyLimit:scanOk ? data.dailyLimit : null,
         completedToday:scanOk ? data.completedToday : null,
-        visibleQuotaNotice:hasVisibleQuotaNotice()});
+        visibleQuotaNotice:hasVisibleNotice(LessonCore.isDailyQuotaNotice),
+        loginNotice:hasVisibleNotice(LessonCore.isLoginNotice),
+        unsupportedCount:data?.rows.filter(row => row.unsupported).length ?? 0});
       return;
     }
     if (!['SCAN_LESSONS','OPEN_LESSON'].includes(m?.type)) return;
     try {
-      const data = snapshot();
-      // Detect only a visible quota error, never the ordinary course-level guide.
-      const dailyQuotaNotice = hasVisibleQuotaNotice();
+      const controls = new Map();
+      const loginNotice = hasVisibleNotice(LessonCore.isLoginNotice);
+      if (loginNotice) {respond({ok:false, reason:'login-required', error:'과정 홈 로그인 안내를 확인해 주세요.'}); return;}
+      const data = snapshot(controls);
+      // Detect only an explicit quota error, never the ordinary course-level guide.
+      const dailyQuotaNotice = hasVisibleNotice(LessonCore.isDailyQuotaNotice);
       if (m.type === 'SCAN_LESSONS') {respond({ok:true, nonce, data:{...data,dailyQuotaNotice}}); return;}
       if (dailyQuotaNotice) {
         respond({ok:false, reason:'daily-limit', error:'오늘의 일일 학습 한도 안내를 확인했습니다.'}); return;
@@ -102,9 +110,10 @@
       if (m.nonce !== nonce || m.fingerprint !== data.fingerprint) throw Error('과정 홈이 바뀌었습니다.');
       const row = data.rows.find(r => r.number === m.row.number && r.chapter === m.row.chapter);
       if (!row || row.complete || row.seconds !== m.row.seconds) throw Error('차시 상태가 바뀌었습니다. 목록을 확인한 뒤 다시 시작해 주세요.');
-      const element = [...document.querySelectorAll('.cyberList')].find(el => el.querySelector('.htit')?.textContent.trim() === `${row.number}차시`);
-      const button = element?.querySelector('a.goStudy');
-      if (!button || button.textContent.trim() !== '학습하기' || !button.getClientRects().length) throw Error('학습하기 버튼을 찾을 수 없습니다.');
+      const button = controls.get(row.number);
+      if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) {
+        throw Error('학습하기 버튼을 찾을 수 없습니다.');
+      }
       const requestId = crypto.randomUUID();
       let armed = false;
       const ack = event => {if(event.detail?.requestId === requestId) armed = true;};
@@ -177,7 +186,9 @@
         const userStopped = state?.stopReason === 'user' || state?.message === '사용자가 중지했습니다.';
         const previousError = state?.phase === 'stopped' && !userStopped;
         const anotherCourse = state && state.fingerprint !== data.fingerprint;
-        if (!dailyBlocked && (!state || (!LessonCore.active(state) && (anotherCourse || previousError))) && select.options.length) {
+        const next = data.rows.find(row => !row.complete);
+        if (!dailyBlocked && !['login-required','lesson-format-unknown'].includes(state?.stopReason) && next && !next.unsupported &&
+            (!state || (!LessonCore.active(state) && (anotherCourse || previousError))) && select.options.length) {
           await startSelected();
         }
       }

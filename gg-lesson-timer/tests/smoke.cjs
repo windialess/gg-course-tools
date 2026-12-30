@@ -4,6 +4,7 @@ const vm=require('node:vm');
 const path=require('node:path');
 const root=path.join(__dirname,'..');
 const sandbox={URL,Date,Intl,console};sandbox.globalThis=sandbox;
+vm.runInNewContext(fs.readFileSync(path.join(root,'player-url.js'),'utf8'),sandbox);
 vm.runInNewContext(fs.readFileSync(path.join(root,'core.js'),'utf8'),sandbox);
 vm.runInNewContext(fs.readFileSync(path.join(root,'diagnostics.js'),'utf8'),sandbox);
 const P=sandbox.LessonCore.playerInfo;
@@ -25,7 +26,7 @@ const broadPlayer=manifest.content_scripts.find(x=>x.js.includes('player.js'));
 assert.ok(broadPlayer?.matches.includes('https://*.hunet.co.kr/*'));
 assert.ok(broadPlayer?.exclude_matches.includes('https://*.hunet.co.kr/Home/*'));
 assert.ok(broadPlayer.js.includes('core.js'));
-assert.equal(manifest.version,'0.2.11');
+assert.equal(manifest.version,'0.2.12');
 assert.deepEqual(manifest.host_permissions,['https://*.hunet.co.kr/*']);
 assert.ok(manifest.permissions.includes('downloads'));
 // Accept new video player paths and even new Hunet subdomains.

@@ -76,6 +76,23 @@ test('diagnostic player metadata excludes query strings, titles and foreign URLs
   assert.equal(result[1].path,'[other-path]');
 });
 
+test('the portal launcher holds new clicks without being counted as a classroom', async () => {
+  const path='https://edu.gg.go.kr/study/main.do?method=popStartNew&cmd=S&atlcNo=';
+  const launchers=[{id:6,openerTabId:1,url:path+'111'},{id:7,url:path+'222'}];
+  assert.deepEqual(pendingLearningTabs(launchers),[6,7]);
+  assert.deepEqual(pendingLearningTabs([{id:8,url:path.replace('cmd=S','cmd=X')+'111'}]),[]);
+  assert.equal(isTrackedClassroom(launchers[0],new Set([6])),false);
+  const metadata=describeLearningTabs(launchers);
+  assert.equal(metadata[0].kind,'course_launcher');
+  assert.equal(metadata[0].path,'/study/main.do');
+  assert.equal(JSON.stringify(metadata).includes('atlcNo'),false);
+  const h=await harness('course-entry',{courses:[row('A')],extraTabs:launchers});
+  await h.send({type:'RUN_ONCE'});
+  assert.deepEqual(h.attempts,[]);
+  assert.equal(h.data.state.stage,'WAIT_CLASSROOM');
+  assert.match(h.data.state.detail,/강좌 진입창/);
+});
+
 const eventNotice = {id:8,openerTabId:2,url:'https://edu.gg.go.kr/hrd/front/EhrdAction.do?method=mobRecommPop&pUserId=private'};
 const surveyForm = {id:9,openerTabId:2,url:'https://edu.gg.go.kr/front/survey/SurveyAction.do?method=applyFrame'};
 

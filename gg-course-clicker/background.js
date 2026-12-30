@@ -1,4 +1,4 @@
-import { isClassroomUrl, isListUrl, isCourseHomeUrl, isTrackedClassroom, postLessonKind, pendingLearningTabs, describeLearningTabs } from './matcher.js';
+import { isClassroomUrl, isListUrl, isCourseHomeUrl, isLearningLauncherUrl, isTrackedClassroom, postLessonKind, pendingLearningTabs, describeLearningTabs } from './matcher.js';
 import { inspectCourseHome } from './courseHome.js';
 import { inspectListDocument } from './listPage.js';
 import { detectTabEffect } from './popupEffect.js';
@@ -281,7 +281,10 @@ async function blockOnLearningWindows(state, snapshots, detail) {
   }
   if (snapshots.some(snapshot => snapshot.pendingPlayers.length > 0)) {
     if (state.activeCourse) state.activeCourse.absenceSince = null;
-    await setStatus(state, 'WAIT_CLASSROOM', '과정 홈에서 연 학습창이 주소를 불러오는 중입니다. 창이 열려 있는 동안 다음 강좌를 클릭하지 않습니다.');
+    const launcher = snapshots.some(snapshot => snapshot.all.some(tab => isLearningLauncherUrl(tab.pendingUrl || tab.url)));
+    await setStatus(state, 'WAIT_CLASSROOM', launcher
+      ? '강좌 진입창이 열려 있습니다. 진입창에서 다음 화면이 뜨는지 확인해 주세요.'
+      : '과정 홈에서 연 학습창이 주소를 불러오는 중입니다. 창이 열려 있는 동안 다음 강좌를 클릭하지 않습니다.');
     return true;
   }
   return false;

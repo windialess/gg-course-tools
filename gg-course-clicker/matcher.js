@@ -30,8 +30,20 @@ export function postLessonKind(raw) {
   return null;
 }
 
+export function isLearningLauncherUrl(raw) {
+  try {
+    const url = new URL(raw);
+    return url.origin === 'https://edu.gg.go.kr' &&
+      url.pathname.toLowerCase() === '/study/main.do' &&
+      url.searchParams.get('method') === 'popStartNew' &&
+      url.searchParams.get('cmd') === 'S' &&
+      /^\d+$/.test(url.searchParams.get('atlcNo') || '');
+  } catch { return false; }
+}
+
 export function isTrackedClassroom(tab, trackedIds) {
-  if (postLessonKind(tab.pendingUrl || tab.url)) return false;
+  const url = tab.pendingUrl || tab.url;
+  if (postLessonKind(url) || isLearningLauncherUrl(url)) return false;
   return isClassroomUrl(tab.pendingUrl) || isClassroomUrl(tab.url) || trackedIds.has(tab.id);
 }
 
@@ -40,11 +52,15 @@ export function isTrackedClassroom(tab, trackedIds) {
 // with a real URL are not blank children and do not acquire this guard.
 export function pendingLearningTabs(tabs, trackedIds = []) {
   const sources = new Set(trackedIds);
+  const pending = new Set();
   for (const tab of tabs) {
+    if (isLearningLauncherUrl(tab.pendingUrl || tab.url)) {
+      pending.add(tab.id);
+      sources.add(tab.id);
+    }
     if (isCourseHomeUrl(tab.url) || isCourseHomeUrl(tab.pendingUrl) ||
         isClassroomUrl(tab.url) || isClassroomUrl(tab.pendingUrl)) sources.add(tab.id);
   }
-  const pending = new Set();
   let changed = true;
   while (changed) {
     changed = false;
@@ -68,11 +84,12 @@ export function describeLearningTabs(tabs) {
     if (url.protocol !== 'https:' || !['edu.gg.go.kr', 'study.hunet.co.kr', 'smartlearning.hunet.co.kr'].includes(url.hostname)) return [];
     const knownHome = isCourseHomeUrl(url.href);
     const postLesson = postLessonKind(url.href);
-    const safePath = knownHome || (/^\/(?:Study|Mov|LearningModule)(?:\/|$)/i.test(url.pathname) &&
+    const launcher = isLearningLauncherUrl(url.href);
+    const safePath = knownHome || launcher || (/^\/(?:Study|Mov|LearningModule)(?:\/|$)/i.test(url.pathname) &&
       /^[a-z0-9_./-]{1,120}$/i.test(url.pathname) && !/\d{3,}/.test(url.pathname));
     return [{tabId:tab.id,openerTabId:tab.openerTabId ?? null,host:url.hostname,
       path:isListUrl(url.href) ? '[learning-list]' : safePath || postLesson ? url.pathname : '[other-path]',
-      kind:postLesson || (isClassroomUrl(url.href) ? 'classroom' : knownHome ? 'course_home' : isListUrl(url.href) ? 'list' : 'other'),
+      kind:postLesson || (launcher ? 'course_launcher' : isClassroomUrl(url.href) ? 'classroom' : knownHome ? 'course_home' : isListUrl(url.href) ? 'list' : 'other'),
       status:tab.status || 'unknown'}];
   });
 }

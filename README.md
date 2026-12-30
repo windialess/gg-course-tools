@@ -1,15 +1,23 @@
 # GG Course Tools
 
+이 브랜치는 차시 이동과 강의창 인식을 검증하는 개선판입니다.
+
+- 운영 중인 확장 프로그램을 끈 뒤, 개선판 ZIP을 별도 폴더에 풀어서 설치합니다.
+- `edu.gg.go.kr/study/main.do`의 학습 진입창을 열면 클리커에 진입 대기가 표시됩니다. 다음 화면으로 넘어가지 않으면 진입창에 표시된 안내를 확인합니다.
+- 휴넷 타이머는 과정과 차시가 일치하는 강의창을 다시 확인해 이어갑니다. 새로 연결될 때까지 확인되지 않은 시간은 타이머에 더해 대기합니다.
+
+[개선판 ZIP 다운로드](https://github.com/windialess/gg-course-tools/archive/refs/heads/preview/resilient-lesson-timer.zip)
+
 경기도인재개발원 학습목록과 휴넷 과정 홈을 위한 Windows·macOS용 Chrome 확장 프로그램입니다. Chrome 120 이상에서 사용할 수 있습니다.
 
 | 도구 | 버전 | 기능 |
 | --- | --- | --- |
-| [GG 학습 클리커](gg-course-clicker/README.md) | 0.19.2 | 선택한 주기로 마이캠퍼스 학습목록을 검사하고 실행 가능한 강좌를 엽니다. |
-| [차시 이동 타이머](gg-lesson-timer/README.md) | 0.2.11 | 휴넷 과정 홈에서 자동으로 시작을 시도하고, 기준 학습시간이 지나면 다음 차시를 엽니다. |
+| [GG 학습 클리커](gg-course-clicker/README.md) | 0.19.3-preview | 마이캠퍼스 학습목록을 검사하고 강좌 진입창을 감지하면 대기합니다. |
+| [차시 이동 타이머](gg-lesson-timer/README.md) | 0.2.12-preview | 휴넷 과정 홈에서 시작을 시도하고, 같은 차시의 강의창이 새로고침되면 연결을 복구합니다. |
 
 ## 설치
 
-1. [ZIP 다운로드](https://github.com/windialess/gg-course-tools/archive/refs/heads/main.zip)를 누르고 압축을 풉니다.
+1. 위의 개선판 ZIP을 내려받고 압축을 풉니다.
 2. Chrome 주소창에 `chrome://extensions`를 입력하고 **개발자 모드**를 켭니다.
 3. **압축해제된 확장 프로그램을 로드합니다**를 눌러 `manifest.json`이 들어 있는 `gg-course-clicker` 또는 `gg-lesson-timer` 폴더를 선택합니다. 두 도구를 쓰려면 폴더를 하나씩 불러옵니다.
 

@@ -3,18 +3,28 @@
 (() => {
   // Broad manifest match is intentional. Ignore learning lists and every page
   // that does not have a validated Hunet course/chapter player URL.
-  if (!globalThis.LessonCore?.playerInfo(location.href)) return;
+  const currentLesson = globalThis.LessonCore?.playerInfo(location.href);
+  if (!currentLesson) return;
   const token = crypto.randomUUID();
   let reported = false;
   const knownFrames = new Set(['/Study/Module/Main.aspx','/Mov/Player/Default.aspx','/Study/Mov/JWplayer.aspx']);
   function probe() {
-    if (document.querySelector('input[type=password]')) return {ok:false, signal:'login', mediaCount:0, frameCount:0};
+    const dialogs = [...document.querySelectorAll('[role="alertdialog"], [role="dialog"], .modal, .swal2-popup, .ui-dialog, .layerPopup')];
+    if (document.querySelector('input[type=password]') ||
+        dialogs.some(dialog => dialog.getClientRects().length && LessonCore.isLoginNotice(dialog.textContent))) {
+      return {ok:false, signal:'login', mediaCount:0, frameCount:0};
+    }
     const media = [...document.querySelectorAll('video, audio, embed, object')];
     const frames = [...document.querySelectorAll('iframe[src], frame[src]')];
     if (media.length) return {ok:true, signal:'media', mediaCount:media.length, frameCount:frames.length};
     for (const frame of frames) {
       try {
         const u = new URL(frame.getAttribute('src'), location.href);
+        const info = LessonCore.playerInfo(u.href);
+        if (info?.course === currentLesson.course && info.chapter === currentLesson.chapter) {
+          const rect = frame.getBoundingClientRect();
+          if (rect.width >= 320 && rect.height >= 180) return {ok:true, signal:'matching-frame', mediaCount:0, frameCount:frames.length};
+        }
         if (u.origin === location.origin && (knownFrames.has(u.pathname) || frame.name === 'main' && u.pathname !== '/' && !/\/(Controls|Security|Login)\//i.test(u.pathname))) {
           return {ok:true, signal:'known-frame', mediaCount:0, frameCount:frames.length};
         }
@@ -22,15 +32,15 @@
     }
     // The LearningModule template may render the video in an iframe hosted
     // separately. Require a sizable visible video frame, not a hidden tracker.
-    if (/^\/LearningModule\/?$/i.test(location.pathname)) {
+    if (/^\/LearningModule(?:\/|$)/i.test(location.pathname)) {
       const sizable = frames.find(f => {
         const r=f.getBoundingClientRect();
         return r.width >= 320 && r.height >= 180 && !/login|security/i.test(f.getAttribute('src') || '');
       });
       if (sizable) return {ok:true, signal:'visible-frame', mediaCount:0, frameCount:frames.length};
-      const controls = document.querySelector('.jwplayer, .video-js, .plyr, .vjs-control-bar, .jw-controls, [data-player]');
-      if (controls && controls.getBoundingClientRect().width >= 200) return {ok:true, signal:'player-controls', mediaCount:0, frameCount:frames.length};
     }
+    const controls = document.querySelector('.jwplayer, .video-js, .plyr, .vjs-control-bar, .jw-controls, [data-player]');
+    if (controls && controls.getBoundingClientRect().width >= 200) return {ok:true, signal:'player-controls', mediaCount:0, frameCount:frames.length};
     return {ok:false, signal:'player-not-found', mediaCount:0, frameCount:frames.length};
   }
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
@@ -42,6 +52,8 @@
     const check = probe();
     if (check.ok) {
       try {await chrome.runtime.sendMessage({type:'PLAYER_READY', signal:check.signal, documentToken:token}); reported = true;} catch {}
+    } else if (check.signal === 'login') {
+      try {await chrome.runtime.sendMessage({type:'LOGIN_NOTICE',source:'player-probe'}); reported = true;} catch {}
     } else if (attempts % 5 === 0) {
       chrome.runtime.sendMessage({type:'PLAYER_PROBE', signal:check.signal, frameCount:check.frameCount}).catch(() => {});
     }

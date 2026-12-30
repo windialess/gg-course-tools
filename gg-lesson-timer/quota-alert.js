@@ -14,6 +14,9 @@
     if (typeof original !== 'function') continue;
     window[name] = function(message) {
       if (quota(message)) window.dispatchEvent(new CustomEvent('lesson-timer-quota-notice', {detail:{quota:true}}));
+      if (typeof message === 'string' && /중복\s*로그인|다른\s*(?:기기|브라우저|곳|장소)에서\s*로그인|(?:로그인|접속)\s*(?:세션|시간|정보)[^.!?]{0,25}만료/.test(message.slice(0,1000))) {
+        window.dispatchEvent(new CustomEvent('lesson-timer-login-notice'));
+      }
       return Reflect.apply(original, this, arguments);
     };
   }

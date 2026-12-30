@@ -3,16 +3,17 @@
 (() => {
   let sent = false;
   let scheduled = false;
-  async function report(source) {
+  async function report(source, type='DAILY_LIMIT_NOTICE') {
     if (sent) return;
     sent = true;
     try {
-      await chrome.runtime.sendMessage({type:'DAILY_LIMIT_NOTICE',source});
+      await chrome.runtime.sendMessage({type,source});
     } catch {sent = false;}
   }
   window.addEventListener('lesson-timer-quota-notice', event => {
     if (event.detail?.quota === true) report('native-dialog');
   });
+  window.addEventListener('lesson-timer-login-notice', () => report('native-dialog','LOGIN_NOTICE'));
   function inspect() {
     scheduled = false;
     if (sent || !document.body) return;
@@ -22,6 +23,7 @@
     for (const el of dialogs) {
       if (!el.getClientRects().length) continue;
       if (LessonCore.isDailyQuotaNotice(el.textContent)) {report('visible-dialog');return;}
+      if (LessonCore.isLoginNotice(el.textContent)) {report('visible-dialog','LOGIN_NOTICE');return;}
       if (LessonCore.isFatalPlayerNotice(el.textContent)) {
         sent = true;
         chrome.runtime.sendMessage({type:'FATAL_LESSON_NOTICE',source:'visible-dialog'}).catch(()=>{sent=false;});

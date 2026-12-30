@@ -8,25 +8,71 @@
     if (seconds <= 0 || seconds > 86400) throw Error('학습기준시간이 유효하지 않습니다.');
     return seconds;
   }
-  function scan(doc) {
-    const rows = [...doc.querySelectorAll('.cyberList')].map(row => {
-      const number = Number(row.querySelector('.htit')?.textContent.trim().match(/^(\d+)차시$/)?.[1]);
-      const title = row.querySelector('.tit')?.textContent.trim();
-      const button = row.querySelector('a.goStudy');
-      const label = button?.textContent.trim();
-      const timing = [...row.querySelectorAll('.desc')].map(el => el.textContent.trim()).find(t => t.includes('학습기준시간'));
-      const launch = button?.getAttribute('onclick')?.match(/fnStudyStart2\(\s*(['"])([^'"]+)\1\s*,\s*(['"])([^'"]+)\3/);
-      const launchPath = launch?.[2];
-      const chapter = launch?.[4];
-      if (!number || !title || !chapter || !timing || !['학습하기', '복습하기'].includes(label)) throw Error(`${number || '?'}차시의 버튼 또는 기준시간을 읽지 못했습니다.`);
-      if (!/^\/(?!\/)[A-Za-z0-9_./-]+$/.test(launchPath || '')) throw Error(`${number}차시의 강의창 형식은 아직 지원하지 않습니다.`);
+  function lessonNumber(row) {
+    const explicit = row.getAttribute('data-lesson-number');
+    const headingElement = row.querySelector('.htit, [data-chapter-label]') || row.querySelector('th, td, [role="cell"]');
+    const heading = headingElement?.textContent.trim();
+    const value = explicit || heading?.match(/^(\d+)\s*차시$/)?.[1] ||
+      row.textContent.match(/^\s*(\d+)\s*차시(?=\s|$)/)?.[1];
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
+  }
+
+  function lessonLaunch(button, doc) {
+    const href = button.getAttribute('href') || '';
+    const inline = button.getAttribute('onclick') || href.match(/^javascript:(.*)$/i)?.[1] || '';
+    const launch = inline.match(/\bfnStudyStart2\(\s*(['"])([^'"]+)\1\s*,\s*(['"])([^'"]+)\3/);
+    if (launch && /^\/(?!\/)[A-Za-z0-9_./-]+$/.test(launch[2]) && /^[A-Za-z0-9_-]{1,64}$/.test(launch[4])) {
+      return { launchPath: launch[2], chapter: launch[4] };
+    }
+    const target = button.getAttribute('target')?.toLowerCase().trim();
+    if (inline || !href || href.startsWith('#') || !target || !/^[_a-z0-9-]+$/i.test(target) ||
+        ['_self','_top','_parent','_unfencedtop'].includes(target)) return null;
+    try {
+      const info = playerInfo(new URL(href, doc.URL).href);
+      if (info && /^[A-Za-z0-9_-]{1,64}$/.test(info.chapter)) {
+        return { launchPath: info.path, chapter: info.chapter, course: info.course };
+      }
+    } catch {}
+    return null;
+  }
+
+  const lessonButtonLabel = button => (button.tagName === 'INPUT' ? button.value : button.textContent).replace(/\s/g, '');
+  const lessonButtons = row => [...row.querySelectorAll('a, button, input[type="button"], input[type="submit"]')]
+    .filter(button => ['학습하기','복습하기'].includes(lessonButtonLabel(button)));
+
+  function scan(doc, controls) {
+    const legacy = [...doc.querySelectorAll('.cyberList')];
+    const candidates = legacy.length ? legacy : [...doc.querySelectorAll('[data-lesson-number], tr, [role="row"], li')]
+      .filter(row => lessonNumber(row) &&
+        (row.hasAttribute('data-lesson-number') || /학습\s*기준\s*시간/.test(row.textContent) || lessonButtons(row).length));
+    const uniqueRows = candidates.filter(row => !candidates.some(other => other !== row && row.contains(other)));
+    const rows = uniqueRows.map(row => {
+      const number = lessonNumber(row);
+      if (!number) throw Error('차시 번호를 확인할 수 없습니다.');
+      const title = row.querySelector('.tit, [data-lesson-title]')?.textContent.trim() || number + '차시';
+      const buttons = lessonButtons(row);
+      const button = buttons.length === 1 ? buttons[0] : null;
+      const launch = button && lessonLaunch(button, doc);
+      const descriptions = [...row.querySelectorAll('.desc, [data-study-time]')].map(el => el.textContent.trim());
+      const timing = descriptions.find(value => /학습\s*기준\s*시간/.test(value)) ?? row.textContent;
+      const rawTime = timing.match(/학습\s*기준\s*시간\s*[:：]\s*((?:\d+\s*(?:시간|분|초)\s*)+)/)?.[1];
+      if (!launch || !rawTime) return { number, title, unsupported: true };
+      let seconds;
+      try { seconds = duration(rawTime); }
+      catch { return { number, title, unsupported: true }; }
       const completionDate = row.textContent.match(/완료일자\s*:\s*(\d{4}-\d{2}-\d{2})/)?.[1];
-      return {number, title, chapter, launchPath, completionDate, seconds: duration(timing.split(':').slice(1).join(':')), complete: label === '복습하기'};
+      const complete = lessonButtonLabel(button) === '복습하기';
+      controls?.set(number, button);
+      return { number, title, ...launch, completionDate, seconds, complete };
     });
-    if (!rows.length || new Set(rows.map(r => r.number)).size !== rows.length || new Set(rows.map(r => r.chapter)).size !== rows.length) throw Error('차시 목록을 확인할 수 없습니다.');
+    const known = rows.filter(row => !row.unsupported);
+    if (!rows.length || new Set(rows.map(r => r.number)).size !== rows.length ||
+        new Set(known.map(r => r.chapter)).size !== known.length) throw Error('차시 목록을 확인할 수 없습니다.');
     if (rows.some((r, i) => i && r.number <= rows[i - 1].number)) throw Error('차시 순서를 확인할 수 없습니다.');
     const title = doc.title.trim();
-    const fingerprint = JSON.stringify([title, rows.map(({number, title, chapter, seconds, launchPath}) => [number, title, chapter, seconds, launchPath])]);
+    const fingerprint = JSON.stringify([title, rows.map(({number, title, chapter, seconds, launchPath, course}) =>
+      course ? [number, title, chapter, seconds, launchPath, course] : [number, title, chapter, seconds, launchPath])]);
     const dailyLimit = Number(doc.body.textContent.match(/1일\s*최대\s*(\d+)차시/)?.[1]) || null;
     const today = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Seoul'}).format(new Date());
     const completedToday = rows.filter(r => r.complete && r.completionDate === today).length;
@@ -42,6 +88,9 @@
     return new RegExp(day+'[^.!?]{0,70}'+study+'[^.!?]{0,70}'+error).test(t) ||
       new RegExp(study+'[^.!?]{0,50}'+day+'[^.!?]{0,50}'+error).test(t);
   }
+  function isLoginNotice(text) {
+    return typeof text === 'string' && /중복\s*로그인|다른\s*(?:기기|브라우저|곳|장소)에서\s*로그인|(?:로그인|접속)\s*(?:세션|시간|정보)[^.!?]{0,25}만료/.test(text.slice(0, 1000));
+  }
   function isFatalPlayerNotice(text) {
     if (typeof text !== 'string') return false;
     const t=text.replace(/\s+/g,' ').slice(0,1500);
@@ -56,39 +105,11 @@
     if (state.phase === 'opening') return state.transition ?
       `${row.number}차시 전환 확인 중…\n60초 대기 후 최대 2회 확인합니다. (${state.transition.checks}/2회)` :
       `${row.number}차시 강의 화면을 확인하고 있습니다…\n해당 차시가 확인되면 타이머가 시작됩니다. (최대 2분)`;
-    if (state.phase === 'waiting') return `${row.number}차시 · 다음 이동까지 ${format(Math.ceil((state.dueAt - now) / 1000))}`;
+    if (state.phase === 'waiting') return state.playerCheckFailures ?
+      `${row.number}차시 · 강의창 재확인 중` :
+      `${row.number}차시 · 다음 이동까지 ${format(Math.ceil((state.dueAt - now) / 1000))}`;
     return state.message || '중지됨';
   }
-  // Route-independent player detection: require a Hunet HTTPS host AND both
-  // existing course/chapter query keys; exclude learning lists and admin pages.
-  // No course/user/query values are persisted to diagnostic files.
-  function isListPagePath(pathname) {
-    let pathnameDecoded;
-    try { pathnameDecoded = decodeURIComponent(pathname); } catch { return true; }
-    const parts = pathnameDecoded.toLowerCase().split('/').filter(Boolean);
-    if (!parts.length) return true;
-    const forbidden = new Set([
-      'home', 'homepage', 'coursehome', 'courselist', 'learninglist',
-      'index_9242', 'learninghome', 'mylearning', 'studyhome', 'dashboard',
-      'studylist', 'classlist', 'lecturelist', 'myclass', 'mycourse',
-      'mypage', 'catalog', 'login', 'logout', 'signon', 'account',
-      'notice', 'board', 'survey', 'exam', 'test', 'result', 'certificate'
-    ]);
-    return parts.some(part => forbidden.has(part.split('.')[0]));
-  }
-  function playerInfo(value) {
-    try {
-      const u = new URL(value);
-      const host = u.hostname.toLowerCase();
-      if (u.protocol !== 'https:' || !(host === 'hunet.co.kr' || host.endsWith('.hunet.co.kr'))) return null;
-      if (isListPagePath(u.pathname)) return null;
-      const params = new Map([...u.searchParams].map(([k, v]) => [k.toLowerCase().replaceAll('_', ''), v]));
-      const chapter = params.get('chapterno');
-      const course = params.get('coursecd');
-      // URL similarity alone is insufficient: both identifiers must be present.
-      if (!chapter || !course || chapter.length > 64 || course.length > 128) return null;
-      return {chapter, course, host, path: u.pathname};
-    } catch { return null; }
-  }
-  globalThis.LessonCore = {duration, scan, active, format, describe, playerInfo, isListPagePath, isDailyQuotaNotice, isFatalPlayerNotice};
+  const playerInfo = value => globalThis.LessonPlayerUrl?.(value) ?? null;
+  globalThis.LessonCore = {duration, scan, active, format, describe, playerInfo, isDailyQuotaNotice, isLoginNotice, isFatalPlayerNotice};
 })();
