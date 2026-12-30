@@ -53,6 +53,30 @@
     return null;
   }
 
+  // Use the row’s existing handler without evaluating inline code or its arguments
+  // only on complete portal lesson cards, with no form or external navigation.
+  function portalAction(button, text) {
+    if (!/누적\s*학습\s*시간/.test(text) || !/완료\s*일자/.test(text) ||
+        button.disabled || button.getAttribute('aria-disabled')==='true' ||
+        button.getAttribute('download')!==null || button.getAttribute('formaction')!==null) return null;
+    const href=(button.getAttribute('href')||'').trim();
+    const action=button.getAttribute('onclick')||'';
+    if (/survey|exam|quiz|logout|delete|submit|설문|시험|평가|탈퇴|취소/i.test(action+' '+href)) return null;
+    if (button.tagName==='A') {
+      if (href && !/^(?:#|javascript:)/i.test(href)) {
+        try {
+          const target=new URL(href,'https://edu.gg.go.kr/study/main.do');
+          if (target.origin!=='https://edu.gg.go.kr' || !target.pathname.startsWith('/study/') ||
+              homeRoute(target.href) || button.getAttribute('target')!=='_blank') return null;
+        } catch { return null; }
+      }
+    } else if ((button.type==='submit' && button.form) || button.type==='reset') return null;
+    const inline=action || href.replace(/^javascript:/i,'');
+    const name=inline.match(/^\s*(?:return\s+)?([\w$.]+)\s*\(/)?.[1] || '';
+    const manualOnly=!/(?:study|learn|lrn|lesson|lecture|course|chapter|play|start|contents?|cntnts|openPop)/i.test(name);
+    return {native:true, manualOnly, actionKind: action ? 'inline' : /^javascript:/i.test(href) ? 'js-link' : 'control'};
+  }
+
   const lessonButtonLabel = button => (button.tagName === 'INPUT' ? button.value : button.textContent).replace(/\s/g, '');
   const lessonButtons = row => [...row.querySelectorAll('a, button, input[type="button"], input[type="submit"]')]
     .filter(button => ['학습하기','복습하기'].includes(lessonButtonLabel(button)));
@@ -101,21 +125,24 @@
       const title = row.querySelector('.tit, [data-lesson-title]')?.textContent.trim() || number + '차시';
       const buttons = lessonButtons(row).filter(button => !portal || visible(button));
       const button = buttons.length === 1 ? buttons[0] : null;
-      const launch = button && lessonLaunch(button, doc);
+      let launch = button && lessonLaunch(button, doc);
       const descriptions = [...row.querySelectorAll('.desc, [data-study-time]')].map(el => el.textContent.trim());
       const timing = portal ? displayed(row) : descriptions.find(value => /학습\s*기준\s*시간/.test(value)) ?? row.textContent;
+      if (portal && button && !launch) launch = portalAction(button, timing);
       const rawTime = timing.match(/학습\s*기준\s*시간\s*[:：]\s*((?:\d+\s*(?:시간|분|초)\s*)+)/)?.[1];
       if (!launch || !rawTime) return { number, title, unsupported: true,
         reason: !button ? 'button' : !launch ? 'launch' : 'duration' };
       let seconds;
       try { seconds = duration(rawTime); }
       catch { return { number, title, unsupported: true }; }
-      const completionDate = row.textContent.match(/완료일자\s*:\s*(\d{4}-\d{2}-\d{2})/)?.[1];
-      const complete = lessonButtonLabel(button) === '복습하기';
+      const completionDate = (portal ? timing : row.textContent).match(/완료\s*일자\s*[:：]\s*(\d{4}[-.]\d{2}[-.]\d{2})/)?.[1];
+      const complete = (portal && !!completionDate) || lessonButtonLabel(button) === '복습하기';
       controls?.set(number, button);
       return { number, title, ...launch, completionDate, seconds, complete };
     });
-    const known = rows.filter(row => !row.unsupported);
+    if (rows.some(r=>r.native) && rows.some((r,i)=>r.number!==i+1))
+      throw Error('차시 목록이 연속되지 않아 실행을 보류합니다.');
+    const known = rows.filter(row => !row.unsupported && !row.native);
     if (!rows.length || new Set(rows.map(r => r.number)).size !== rows.length ||
         new Set(known.map(r => r.chapter)).size !== known.length) throw Error('차시 목록을 확인할 수 없습니다.');
     if (rows.some((r, i) => i && r.number <= rows[i - 1].number)) throw Error('차시 순서를 확인할 수 없습니다.');
@@ -153,9 +180,15 @@
   function describe(state, now = Date.now()) {
     if (!state) return '시작할 차시를 선택해 주세요.';
     const row = state.queue?.[state.index];
+    if (state.phase === 'waiting' && row?.native && state.awaitingClose)
+      return row.number+'차시 기준시간이 지났습니다. 사이트에서 학습을 마치고 강의창을 닫아 주세요. 완료가 확인되면 다음 차시를 엽니다.';
+    if (state.phase === 'opening' && row?.native)
+      return row.number+'차시 학습하기를 요청했습니다. 새 강의창과 재생 화면을 확인하고 있습니다. 창이 없으면 팝업 허용 여부를 확인해 주세요. (최대 2분)';
     if (state.phase === 'opening') return state.transition ?
       `${row.number}차시 전환 확인 중…\n60초 대기 후 최대 2회 확인합니다. (${state.transition.checks}/2회)` :
       `${row.number}차시 강의 화면을 확인하고 있습니다…\n해당 차시가 확인되면 타이머가 시작됩니다. (최대 2분)`;
+    if (state.phase === 'waiting' && row?.native && !state.playerCheckFailures)
+      return row.number+'차시 · 기준시간까지 '+format(Math.ceil((state.dueAt-now)/1000))+'\n학습 후 강의창을 닫으면 완료 내역을 확인합니다.';
     if (state.phase === 'waiting') return state.playerCheckFailures ?
       `${row.number}차시 · 강의창 재확인 중` :
       `${row.number}차시 · 다음 이동까지 ${format(Math.ceil((state.dueAt - now) / 1000))}`;

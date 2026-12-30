@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "차시 이동 타이머 (1단계 개선판)",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "휴넷과 경기도인재개발원 과정 홈에서 차시를 확인하고 지원하는 강의창에 타이머를 연결합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -12,7 +12,7 @@
   ],
   "host_permissions": [
     "https://*.hunet.co.kr/*",
-    "https://edu.gg.go.kr/study/main.do*"
+    "https://edu.gg.go.kr/study/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -92,7 +92,16 @@
       ],
       "run_at": "document_start",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "https://edu.gg.go.kr/study/*"
+      ],
+      "js": [
+        "portal-player.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
-  "version_name": "0.3.0-preview"
+  "version_name": "0.3.1-preview"
 }

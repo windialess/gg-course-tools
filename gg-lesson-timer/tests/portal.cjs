@@ -11,13 +11,13 @@ const scripts = (ctx,files) => files.forEach(f=>vm.runInContext(read(f),ctx,{fil
 const noop = ()=>{};
 const listen = {addListener:noop};
 
-function fixture({url=base,unknown=false,partial=false,ambiguous=false,loading=false}={}) {
+function fixture({url=base,unknown=false,action,href,existing=false,partial=false,ambiguous=false,loading=false}={}) {
   const clicked=[];
   const doc={URL:url,title:'학습창 | 경기도인재개발원',body:{},querySelector:()=>null};
   const visible={getClientRects:()=>[{}]};
   const makeButton = (n,parentElement)=>({
     ...visible,parentElement,tagName:'A',textContent:'학습하기',click:()=>clicked.push(n),
-    getAttribute:key=>key==='onclick' ? (unknown ? 'other()' : "fnStudyStart2('/Study/Main.aspx', '0"+n+"')") : null
+    getAttribute:key=>key==='href' ? href??null : key==='onclick' ? action??(unknown ? 'other()' : "fnStudyStart2('/Study/Main.aspx', '0"+n+"')") : null
   });
   const globalButton=makeButton(0,doc.body);
   const rows=Array.from({length:partial?1:4},(_,i)=>{
@@ -32,7 +32,7 @@ function fixture({url=base,unknown=false,partial=false,ambiguous=false,loading=f
   doc.querySelectorAll=sel=>sel.includes('.cyberList,')?[globalButton,...rows.flatMap(r=>r.buttons)]:[];
   const elements={};
   function element(key){
-    return elements[key]??={options:[],addEventListener:noop,
+    return elements[key]??={options:[],addEventListener(type,fn){this[type]=fn;},
       replaceChildren(...options){this.options=options;this.value=String(options[0]?.value||'');}};
   }
   doc.createElement=tag=>tag==='div'?{attachShadow:()=>({querySelector:element})}:{};
@@ -44,12 +44,28 @@ function fixture({url=base,unknown=false,partial=false,ambiguous=false,loading=f
     get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,obj[k]])),
     set:async values=>Object.assign(obj,values),remove:async k=>{delete obj[k];}
   });
-  let worker,page,poll;
+  const tabs=[tab];
+  if (existing) tabs.push({id:20,openerTabId:5,url:'about:blank'});
+  const events={};
+  let worker,page,poll,player;
+  function openChild(url,openerTabId=5) {
+    const child={url,id:tabs.length+5,openerTabId,status:'complete'};
+    tabs.push(child);
+    return events.created(child);
+  }
+  function closeChild() {return events.removed(tabs.pop().id);}
+  const mountPlayer=(url,video)=>{
+    const context=vm.createContext({URL,location:{href:url},crypto:{randomUUID:()=> 'media-doc'},
+      document:{addEventListener:noop,querySelector:()=>null,querySelectorAll:sel=>sel==='video'?[video]:[]},
+      chrome:{runtime:{onMessage:{addListener:fn=>player=fn},sendMessage:async()=>{}}}});
+    scripts(context,['portal-player.js']);
+  };
   const background=vm.createContext({URL,Date,Intl,console,setTimeout,clearTimeout,chrome:{
     storage:{session:store(session),local:store(local)},
     action:{setBadgeText:noop},alarms:{create:noop,clear:noop,onAlarm:listen},
-    tabs:{query:async()=>[tab],get:async()=>tab,onCreated:listen,onRemoved:listen,
-      sendMessage:(_,msg)=>new Promise(resolve=>page(msg,{},resolve))},
+    tabs:{query:async()=>tabs,get:async id=>tabs.find(t=>t.id===id),
+      onCreated:{addListener:fn=>events.created=fn},onRemoved:{addListener:fn=>events.removed=fn},
+      sendMessage:(id,msg)=>new Promise(resolve=>(id===5?page:player)(msg,{},resolve))},
     runtime:{getManifest:()=>manifest,onMessage:{addListener:fn=>worker=fn},onStartup:listen}
   }});
   background.importScripts=(...files)=>scripts(background,files);
@@ -59,7 +75,7 @@ function fixture({url=base,unknown=false,partial=false,ambiguous=false,loading=f
     setInterval:fn=>poll=fn,crypto:{randomUUID:()=>'nonce'},chrome:{storage:{onChanged:listen},
       runtime:{sendMessage:send,onMessage:{addListener:fn=>page=fn}}}});
   scripts(ctx,content.js);
-  return {doc,clicked,elements,background,session,send,poll,local};
+  return {doc,clicked,elements,background,session,send,poll,local,rows,tabs,openChild,closeChild,mountPlayer};
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -135,4 +151,101 @@ test('a reused home tab never attributes a different enrollment’s limit to thi
   assert.equal(other.dailyBlocked,false);
   assert.equal(other.state,null);
   assert.deepEqual(f.clicked,[1]);
+});
+
+const native={action:"fnOpenStudy('private-arguments')"};
+const video={readyState:3,getBoundingClientRect:()=>({width:640,height:360})};
+const playerUrl='https://edu.gg.go.kr/study/player.do?atlcNo=1234567&lessonNo=1';
+async function connect(f,url=playerUrl,media=video) {
+  await f.openChild(url);
+  f.mountPlayer(url,media);
+  await f.send({type:'PORTAL_PLAYER_LOADED'},{tab:f.tabs.at(-1),frameId:0,url});
+}
+
+test('native portal launch is delivered only once, then a new visible player starts the timer',async()=>{
+  const f=fixture(native);
+  await settle();
+  await f.poll();
+  assert.deepEqual(f.clicked,[1]);
+  assert.equal(f.session.lessonTimer.phase,'opening');
+  await connect(f);
+  assert.equal(f.session.lessonTimer.phase,'waiting');
+  assert.equal(f.session.lessonTimer.playerSignal,'portal-video');
+  assert.equal(f.session.lessonTimer.dueAt-f.session.lessonTimer.startedAt,183000);
+  const report=await f.background.diagnosticReport(await f.background.homeContext({}));
+  assert.equal(report.probes.home.nativeButtonCount,4);
+  assert.equal(report.portalLaunch.childCount,1);
+  assert.doesNotMatch(JSON.stringify(report),/1234567|atlcNo|private-arguments|fnOpenStudy/);
+  await f.closeChild();
+  assert.equal(f.session.lessonTimer.stopReason,'check-completion');
+  assert.deepEqual(f.clicked,[1]);
+});
+
+test('only portal confirmation after closing the verified player advances to the next row',async()=>{
+  const f=fixture(native);
+  await settle();
+  await connect(f);
+  f.session.lessonTimer.dueAt=Date.now()-100;
+  await f.background.checkAlarm();
+  assert.equal(f.session.lessonTimer.awaitingClose,true);
+  assert.deepEqual(f.clicked,[1]);
+  f.rows[0].buttons[0].textContent='복습하기';
+  await f.closeChild();
+  assert.deepEqual(f.clicked,[1,2]);
+  assert.equal(f.session.lessonTimer.phase,'opening');
+});
+
+test('native actions reject an existing window, external link, exam or ambiguous controls',async()=>{
+  for(const opts of [{...native,existing:true},{...native,href:'https://outside.invalid/entry'},
+      {action:'openExam()'},{...native,ambiguous:true}]) {
+    const f=fixture(opts);
+    await settle();
+    assert.deepEqual(f.clicked,[]);
+  }
+});
+
+test('a user can start a local unrecognized portal action manually, never automatically',async()=>{
+  const f=fixture({unknown:true});
+  await settle();
+  assert.deepEqual(f.clicked,[]);
+  assert.equal(f.elements['#start'].disabled,false);
+  await f.elements['#start'].click({isTrusted:false});
+  assert.deepEqual(f.clicked,[]);
+  await f.elements['#start'].click({isTrusted:true});
+  assert.deepEqual(f.clicked,[1]);
+  assert.equal(f.session.lessonTimer.queue.length,1);
+});
+
+test('missing media, mismatched enrollment, unrelated sites and wrong chapter cannot start countdown',async()=>{
+  for(const [url,media] of [[playerUrl,{...video,readyState:0}],
+      [playerUrl.replace('1234567','3456'),video],[playerUrl.replace('lessonNo=1','lessonNo=3'),video],
+      [playerUrl.replace('edu.gg.go.kr','example.org'),video]]) {
+    const f=fixture(native);
+    await settle();
+    await connect(f,url,media);
+    assert.equal(f.session.lessonTimer.phase,'opening');
+    assert.equal(f.session.lessonTimer.startedAt,undefined);
+    assert.deepEqual(f.clicked,[1]);
+  }
+});
+
+test('multiple new children cannot be bound to a native launch',async()=>{
+  const f=fixture(native);
+  await settle();
+  await f.openChild('about:blank');
+  await connect(f);
+  assert.equal(f.session.lessonTimer.phase,'opening');
+  assert.deepEqual(f.clicked,[1]);
+});
+
+test('native launch respects visible login prompts and a confirmed daily limit',async()=>{
+  for (const warning of ['중복 로그인','금일 학습할 수 있는 제한을 넘었으므로 진도체크가 되지 않습니다.']) {
+    const f=fixture({...native,loading:true});
+    await settle();
+    const query=f.doc.querySelectorAll;
+    f.doc.querySelectorAll=sel=>sel.includes('alertdialog')?[{textContent:warning,getClientRects:()=>[{}]}]:query(sel);
+    f.doc.body.textContent='나의 학습현황 4차시 중 0차시 완료';
+    await f.poll();
+    assert.deepEqual(f.clicked,[]);
+  }
 });

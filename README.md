@@ -7,7 +7,7 @@
 | 도구 | 버전 | 주요 변경 |
 | --- | --- | --- |
 | [GG 학습 클리커](gg-course-clicker/README.md) | 0.20.0-preview | 인재개발원 진입창과 차시 목록이 표시된 과정 홈을 구분합니다. |
-| [차시 이동 타이머](gg-lesson-timer/README.md) | 0.3.0-preview | 과정 홈에 접을 수 있는 패널을 표시하고 강좌별로 상태를 확인합니다. |
+| [차시 이동 타이머](gg-lesson-timer/README.md) | 0.3.1-preview | 과정 홈에 접을 수 있는 패널을 표시하고 강좌별로 상태를 확인합니다. |
 
 ## 설치
 

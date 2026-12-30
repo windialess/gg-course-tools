@@ -12,7 +12,7 @@
     h2{margin:0 0 8px;font-size:18px} #summary{color:#15549e;font-weight:600}
     #fold{float:right;padding:2px 7px;font-size:12px;background:white;color:#344663}
     section.folded{width:auto;padding:10px} .folded h2{display:inline;margin-right:12px;font-size:14px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.3.0 개선판</small></h2>
+    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.3.1 개선판</small></h2>
     <div id="body"><p id="summary"></p><p class="small"><strong>자동 시작 켜짐</strong> · 실행 방법을 확인한 차시만 시작합니다.</p>
     <p id="status" role="status"></p>
     <div id="manual-start" hidden>
@@ -88,6 +88,7 @@
         if (dailyBlocked) detail = '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
         else if (starting) detail = '강의창을 열고 있습니다…';
         else if (running && !sameCourse) detail = '다른 강좌에서 차시 타이머가 실행 중입니다.';
+        else if (firstPending?.manualOnly && !running && !sameCourse) detail = firstPending.number + '차시를 선택하고 아래 수동 시작을 직접 눌러 주세요. 해당 차시의 학습하기 버튼을 한 번 누릅니다.';
         else if (firstPending?.reason === 'launch' && !running) detail = firstPending.number + '차시의 실행 방식을 확인할 수 없습니다. 해당 차시 옆 학습하기를 직접 눌러 주세요. 타이머는 대기합니다.';
         else if (sameCourse) detail = LessonCore.describe(state);
         else if (firstPending?.unsupported) detail = firstPending.number + '차시의 버튼 또는 기준시간을 확인할 수 없습니다. 과정 화면을 확인해 주세요.';
@@ -117,7 +118,8 @@
       try {data = snapshot(controls); scanOk = true; rowCount = data.rows.length;} catch {}
       const buttons = [...controls.values()];
       respond({scanOk, rowCount, provider:route.kind,
-        unknownLaunchCount:data?.rows.filter(r=>r.reason==='launch').length ?? 0,
+        nativeButtonCount:data?.rows.filter(r=>r.native).length ?? 0,
+        unknownLaunchCount:data?.rows.filter(r=>r.reason==='launch' || r.manualOnly).length ?? 0,
         frameCount:document.querySelectorAll('iframe,frame').length,
         buttonCount:buttons.length,
         visibleButtonCount:buttons.filter(b => !!b.getClientRects().length).length,
@@ -150,8 +152,10 @@
       // Keep the portal's native popup behaviour. The Hunet window hook is
       // intentionally only registered on the Hunet home.
       if (portal) {
-        if (row.launchPath !== m.row.launchPath || row.course !== m.row.course)
+        if (row.native !== m.row.native || row.manualOnly !== m.row.manualOnly || row.actionKind !== m.row.actionKind ||
+            row.launchPath !== m.row.launchPath || row.course !== m.row.course)
           throw Error('차시 실행 정보가 변경됐습니다. 다시 확인해 주세요.');
+        if (row.native && hasVisibleNotice(()=>true)) throw Error('열린 안내 창을 먼저 확인해 주세요.');
         button.click();
         respond({ok:true});
         return;
@@ -167,13 +171,13 @@
       respond({ok:true});
     } catch (error) {respond({ok:false, error:error.message});}
   });
-  async function startSelected() {
+  async function startSelected(manual=false) {
     const startNumber = Number(select.value);
     starting = true;
     localError = '';
     render();
     try {
-      const reply = await chrome.runtime.sendMessage({type:'START', nonce, startNumber});
+      const reply = await chrome.runtime.sendMessage({type:'START', nonce, startNumber, manual});
       if (!reply?.ok) throw Error(reply?.error || '시작 응답을 확인할 수 없습니다.');
       state = reply.state;
     } catch(e) {localError = e.message || '연결 오류입니다. 과정 홈을 새로고침해 주세요.';}
@@ -191,7 +195,7 @@
   });
   start.addEventListener('click', async event => {
     if (!event.isTrusted || start.disabled) return;
-    await startSelected();
+    await startSelected(true);
   });
   stop.addEventListener('click', async event => {
     if (!event.isTrusted || stop.disabled) return;
@@ -232,7 +236,7 @@
         const previousError = state?.phase === 'stopped' && !userStopped;
         const anotherCourse = state && state.fingerprint !== data.fingerprint;
         const next = data.rows.find(row => !row.complete);
-        if (!dailyBlocked && (anotherCourse || !['login-required','lesson-format-unknown'].includes(state?.stopReason)) && next && !next.unsupported &&
+        if (!dailyBlocked && (anotherCourse || !['login-required','lesson-format-unknown','check-completion','existing-window'].includes(state?.stopReason)) && next && !next.unsupported && !next.manualOnly &&
             (!state || (!LessonCore.active(state) && (anotherCourse || previousError))) && select.options.length) {
           redraw = null;
           await startSelected();
