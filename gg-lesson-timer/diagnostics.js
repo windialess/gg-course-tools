@@ -15,6 +15,8 @@
   const tabPath = value => {
     try {
       const u = new URL(value);
+      if (globalThis.LessonCore?.homeRoute(value)?.kind === 'portal')
+        return {host:'edu.gg.go.kr',path:'/study/main.do'};
       if (u.protocol !== 'https:' || !(u.hostname === 'hunet.co.kr' || u.hostname.endsWith('.hunet.co.kr'))) return {host:'other', path:'[excluded]'};
       const p = u.pathname;
       const safePath = /^\/LearningModule\/?$/i.test(p) ||

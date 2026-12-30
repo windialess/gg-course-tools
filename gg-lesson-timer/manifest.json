@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "차시 이동 타이머 (개선판)",
-  "version": "0.2.12",
-  "description": "휴넷 과정 홈에서 차시 이동 타이머를 자동으로 시작합니다.",
+  "name": "차시 이동 타이머 (1단계 개선판)",
+  "version": "0.3.0",
+  "description": "휴넷과 경기도인재개발원 과정 홈에서 차시를 확인하고 지원하는 강의창에 타이머를 연결합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
     "storage",
@@ -11,13 +11,14 @@
     "downloads"
   ],
   "host_permissions": [
-    "https://*.hunet.co.kr/*"
+    "https://*.hunet.co.kr/*",
+    "https://edu.gg.go.kr/study/main.do*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "차시 이동 타이머 · 중지",
+    "default_title": "차시 이동 타이머 · 상태 확인",
     "default_popup": "popup.html"
   },
   "content_scripts": [
@@ -45,7 +46,8 @@
     },
     {
       "matches": [
-        "https://smartlearning.hunet.co.kr/Home/Index_9242.aspx*"
+        "https://smartlearning.hunet.co.kr/Home/Index_9242.aspx*",
+        "https://edu.gg.go.kr/study/main.do*"
       ],
       "js": [
         "player-url.js",
@@ -92,5 +94,5 @@
       "all_frames": true
     }
   ],
-  "version_name": "0.2.12-preview"
+  "version_name": "0.3.0-preview"
 }

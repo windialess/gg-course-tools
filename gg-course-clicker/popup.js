@@ -11,7 +11,7 @@ function label(stage) {
     OFF: '자동 감시 꺼짐', READY: '감시 예약됨', CLASSROOM_OPEN: '강의실 실행 중 · 클릭 금지',
     NEED_LIST: '학습목록 확인 필요', UNKNOWN_LIST: '목록 인식 실패',
     ACTIVE_INCOMPLETE: '기존 강좌 완료 대기',
-    PREVIEW: '목록 검사 결과', CLICK_ATTEMPT: '클릭 실행 중', WAIT_CLASSROOM: '강의실 실행 대기',
+    PREVIEW: '목록 검사 결과', CLICK_ATTEMPT: '클릭 실행 중', WAIT_CLASSROOM: '강의실 실행 대기', PORTAL_HOME:'인재개발원 과정 홈 확인',
     NO_TARGET: '다음 검사에서 다시 확인', PAUSED: '자동 재확인 예정', CLICK_UNCONFIRMED: '창 실행 자동 재확인 예정',
     DAILY_LIMIT_SKIPPED: '일일 한도 강좌 · 오늘 제외', RETRY_PENDING:'자동 재확인 예정'
   })[stage] || stage;
@@ -83,6 +83,7 @@ async function refresh() {
     const blockingConditions = [];
     if (!settings.enabled) blockingConditions.push('자동 감시 꺼짐');
     if (Number(runtime.classroomCount) > 0) blockingConditions.push('실제 강의실 열림');
+    if (runtime.portalHomeCount) blockingConditions.push('인재개발원 과정 홈 열림');
     if (Number(runtime.pendingPlayerCount) > 0) blockingConditions.push('학습창 주소 로딩 중');
     $('blockers').textContent = blockingConditions.length
       ? `실행 차단: ${blockingConditions.join(' / ')}` : '';
@@ -107,6 +108,7 @@ async function refresh() {
     const count = Number(runtime.classroomCount ?? 0);
     $('classroom').textContent = count > 0
       ? `실제 강의실: ${count}개 열림 · 클릭 금지`
+      : runtime.portalHomeCount ? '과정 홈 확인 · 다음 강좌 실행 대기'
       : Number(runtime.pendingPlayerCount) > 0
         ? `학습창: ${runtime.pendingPlayerCount}개 주소 로딩 중 · 클릭 금지`
         : '실제 강의실: 감지된 창 없음 (지원 URL 기준)';
@@ -139,6 +141,7 @@ async function refresh() {
       courses: state.lastCourses,
       classroomCount: runtime.classroomCount,
       pendingPlayerCount: runtime.pendingPlayerCount,
+      portalHomeCount: runtime.portalHomeCount,
       learningTabs: runtime.learningTabs,
       popupSetting: runtime.popupSetting
     };

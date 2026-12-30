@@ -1,5 +1,5 @@
 import { isClassroomUrl, isListUrl, isCourseHomeUrl, isLearningLauncherUrl, isTrackedClassroom, postLessonKind, pendingLearningTabs, describeLearningTabs } from './matcher.js';
-import { inspectCourseHome } from './courseHome.js';
+import { inspectCourseHome, inspectPortalScreen } from './courseHome.js';
 import { inspectListDocument } from './listPage.js';
 import { detectTabEffect } from './popupEffect.js';
 import { readPopupPolicy, syncPopupPolicy } from './sitePolicy.js';
@@ -259,6 +259,20 @@ function deferAttempt(state, name, settings, reason) {
     {name,notBefore:now()+delay,reason,attempts:(previous?.attempts || 0)+1}].slice(-100);
 }
 
+async function portalHomes(tabs) {
+  const candidates=tabs.filter(tab=>tab.status==='complete' && !tab.pendingUrl && isLearningLauncherUrl(tab.url));
+  const ids=await Promise.all(candidates.map(async tab=>{
+    try {
+      const result=await withDeadline(chrome.scripting.executeScript({
+        target:{tabId:tab.id,allFrames:false},world:'ISOLATED',func:inspectPortalScreen
+      }),1500,'과정 홈 확인 시간 초과');
+      if (result?.[0]?.result==='portal_home') return tab.id;
+    } catch { /* Unavailable or navigating. Keep the pending guard. */ }
+    return null;
+  }));
+  return new Set(ids.filter(Number.isInteger));
+}
+
 async function tabSnapshot(state) {
   // Read-only: no script injection, activation, refresh, or close for Hunet tabs.
   const all = await chrome.tabs.query({});
@@ -281,6 +295,13 @@ async function blockOnLearningWindows(state, snapshots, detail) {
   }
   if (snapshots.some(snapshot => snapshot.pendingPlayers.length > 0)) {
     if (state.activeCourse) state.activeCourse.absenceSince = null;
+    for (const snapshot of snapshots) {
+      const homes=await portalHomes(snapshot.all);
+      if (homes.size) {
+        await setStatus(state,'PORTAL_HOME','인재개발원 과정 홈이 열려 있습니다. 타이머 패널을 확인하고 학습을 마치면 과정 홈을 닫아 주세요.');
+        return true;
+      }
+    }
     const launcher = snapshots.some(snapshot => snapshot.all.some(tab => isLearningLauncherUrl(tab.pendingUrl || tab.url)));
     await setStatus(state, 'WAIT_CLASSROOM', launcher
       ? '강좌 진입창이 열려 있습니다. 진입창에서 다음 화면이 뜨는지 확인해 주세요.'
@@ -619,7 +640,8 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       const trackedIds = new Set(state.classroomTabIds || []);
       const classrooms = allTabs.filter(tab => isTrackedClassroom(tab, trackedIds));
       const classroomCount = classrooms.length;
-      const pendingPlayerCount = pendingLearningTabs(allTabs, classrooms.map(tab => tab.id)).length;
+      const homes=await portalHomes(allTabs);
+      const pendingPlayerCount = pendingLearningTabs(allTabs, classrooms.map(tab => tab.id)).filter(id=>!homes.has(id)).length;
       const nextChecks = [alarm?.scheduledTime, completion?.scheduledTime].filter(Number.isFinite);
       return {
         ok: true,
@@ -628,7 +650,8 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         runtime: {
           classroomCount,
           pendingPlayerCount,
-          learningTabs: describeLearningTabs(allTabs),
+          portalHomeCount:homes.size,
+          learningTabs: describeLearningTabs(allTabs).map(tab=>homes.has(tab.tabId)?{...tab,kind:'portal_home'}:tab),
           popupSetting: await readPopupPolicy(),
           nextAutomaticCheckAt: settings.enabled && nextChecks.length ? Math.min(...nextChecks) : null
         }

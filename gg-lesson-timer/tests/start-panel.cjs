@@ -40,6 +40,7 @@ function openCourse({ initialState, dailyBlocked = false } = {}) {
       documentElement: { append() {} }
     },
     LessonCore: {
+      homeRoute: () => ({kind:'hunet'}),
       scan: () => ({ fingerprint, rows: [row] }),
       format: String,
       active: current => ['opening', 'waiting'].includes(current?.phase),
@@ -112,5 +113,20 @@ test('another active course or a daily block keeps manual start hidden', async (
     assert.deepEqual(page.requests.map(request => request.type), ['STATUS']);
     assert.ok(page.element('#manual-start').hidden);
     assert.ok(page.element('#start').disabled);
+  }
+});
+
+test('a prior login or unknown lesson message cannot block an unrelated course', async () => {
+  for (const stopReason of ['login-required','lesson-format-unknown','daily-limit']) {
+    const prior={phase:'stopped',fingerprint:'other',stopReason,message:'prior message'};
+    const page=openCourse({initialState:prior});
+    await settle();
+    assert.deepEqual(page.requests.map(r=>r.type),['STATUS','START']);
+    assert.doesNotMatch(page.element('#status').textContent,/prior message/);
+    page.completeStart({ok:true,state:{phase:'opening',fingerprint}});
+    await settle();
+    const original=openCourse({initialState:{...prior,fingerprint},dailyBlocked:stopReason==='daily-limit'});
+    await settle();
+    assert.deepEqual(original.requests.map(r=>r.type),['STATUS']);
   }
 });

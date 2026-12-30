@@ -28,3 +28,18 @@ export function inspectCourseHome(expectedName) {
   if (values.length !== 1) return {ok:false};
   return {ok:true, progress:values[0]};
 }
+
+// Self-contained read-only probe for chrome.scripting.executeScript.
+// Return a category only. The course number and page text stay in the tab.
+export function inspectPortalScreen() {
+  const url=new URL(document.URL);
+  const q=url.searchParams;
+  if (url.origin!=='https://edu.gg.go.kr' || url.pathname!=='/study/main.do' ||
+      url.username || url.password ||
+      !['method','cmd','atlcNo'].every(k=>q.getAll(k).length===1) ||
+      q.get('method')!=='popStartNew' || q.get('cmd')!=='S' || !/^\d+$/.test(q.get('atlcNo'))) return null;
+  const text=document.body?.innerText?.replace(/\s+/g,' ') || '';
+  if (!/나의\s*학습\s*현황|나의\s*학습\s*진도|현재\s*진도율/.test(text) ||
+      !/\d+\s*차시/.test(text) || !/학습\s*기준\s*시간/.test(text)) return null;
+  return 'portal_home';
+}

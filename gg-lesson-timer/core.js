@@ -1,5 +1,21 @@
 /* Shared parsing logic. This extension does not write learning progress or completion APIs. */
 (() => {
+  // The portal can be a redirect or a complete course home. A URL alone
+  // permits displaying the panel, never launching a lesson.
+  function homeRoute(raw) {
+    try {
+      const url = new URL(raw);
+      if (url.username || url.password) return null;
+      if (url.origin === 'https://smartlearning.hunet.co.kr' &&
+          url.pathname === '/Home/Index_9242.aspx') return {kind:'hunet'};
+      const q = url.searchParams;
+      if (url.origin !== 'https://edu.gg.go.kr' || url.pathname !== '/study/main.do' ||
+          !['method','cmd','atlcNo'].every(k => q.getAll(k).length === 1) ||
+          q.get('method') !== 'popStartNew' || q.get('cmd') !== 'S' ||
+          !/^\d+$/.test(q.get('atlcNo'))) return null;
+      return {kind:'portal', enrollment:q.get('atlcNo')};
+    } catch { return null; }
+  }
   function duration(text) {
     const value = text.replace(/\s/g, '');
     if (!/^(?:\d+시간)?(?:\d+분)?(?:\d+초)?$/.test(value) || !value) throw Error('학습기준시간을 읽지 못했습니다.');
@@ -41,23 +57,56 @@
   const lessonButtons = row => [...row.querySelectorAll('a, button, input[type="button"], input[type="submit"]')]
     .filter(button => ['학습하기','복습하기'].includes(lessonButtonLabel(button)));
 
+  const visible = el => el.getClientRects().length > 0 && el.checkVisibility?.({visibilityProperty:true}) !== false;
+  const displayed = el => (el.innerText ?? el.textContent).replace(/\s+/g, ' ').trim();
+  // Find the smallest visible container with ONE lesson number and its
+  // required time. Never promote a page header, global button or multi-row list.
+  function portalRows(doc) {
+    const summary = displayed(doc.body);
+    if (!/나의\s*학습\s*현황|나의\s*학습\s*진도|현재\s*진도율/.test(summary))
+      throw Error('인재개발원 학습창에서 과정 정보를 기다리고 있습니다. 로그인이나 안내 창을 확인해 주세요.');
+    const rows = new Set();
+    const visited = new Set();
+    const seeds = doc.querySelectorAll('a, button, input[type="button"], input[type="submit"], [role="button"], .cyberList, [data-lesson-number], tr, li, .htit, [data-chapter-label]');
+    for (const seed of seeds) {
+      if (!visible(seed)) continue;
+      for (let row=seed; row && row !== doc.body; row=row.parentElement) {
+        if (visited.has(row)) break;
+        visited.add(row);
+        const text=displayed(row);
+        if (text.length > 2000 || (text.match(/\d+\s*차시/g)||[]).length > 1) break;
+        if (!/^\d+\s*차시/.test(text) || !/학습\s*기준\s*시간/.test(text)) continue;
+        rows.add(row);
+        break;
+      }
+    }
+    const list = [...rows].filter(row => ![...rows].some(other => other !== row && other.contains(row)));
+    if (!list.length) throw Error('과정 홈을 확인했습니다. 차시 목록을 읽을 수 없으면 진단 파일을 저장해 주세요.');
+    const count = Number(summary.match(/(?:총\s*)?(\d+)\s*차시\s*중/)?.[1]);
+    if (count && count !== list.length) throw Error('전체 '+count+'차시 중 '+list.length+'개를 확인했습니다. 전체 목록이 보이는지 확인해 주세요.');
+    return list;
+  }
+
   function scan(doc, controls) {
+    const route = homeRoute(doc.URL);
+    const portal = route?.kind === 'portal';
     const legacy = [...doc.querySelectorAll('.cyberList')];
-    const candidates = legacy.length ? legacy : [...doc.querySelectorAll('[data-lesson-number], tr, [role="row"], li')]
+    const candidates = portal ? portalRows(doc) : legacy.length ? legacy : [...doc.querySelectorAll('[data-lesson-number], tr, [role="row"], li')]
       .filter(row => lessonNumber(row) &&
         (row.hasAttribute('data-lesson-number') || /학습\s*기준\s*시간/.test(row.textContent) || lessonButtons(row).length));
     const uniqueRows = candidates.filter(row => !candidates.some(other => other !== row && row.contains(other)));
     const rows = uniqueRows.map(row => {
-      const number = lessonNumber(row);
-      if (!number) throw Error('차시 번호를 확인할 수 없습니다.');
+      const number = portal ? Number(displayed(row).match(/^(\d+)\s*차시/)?.[1]) : lessonNumber(row);
+      if (!Number.isSafeInteger(number) || number <= 0) throw Error('차시 번호를 확인할 수 없습니다.');
       const title = row.querySelector('.tit, [data-lesson-title]')?.textContent.trim() || number + '차시';
-      const buttons = lessonButtons(row);
+      const buttons = lessonButtons(row).filter(button => !portal || visible(button));
       const button = buttons.length === 1 ? buttons[0] : null;
       const launch = button && lessonLaunch(button, doc);
       const descriptions = [...row.querySelectorAll('.desc, [data-study-time]')].map(el => el.textContent.trim());
-      const timing = descriptions.find(value => /학습\s*기준\s*시간/.test(value)) ?? row.textContent;
+      const timing = portal ? displayed(row) : descriptions.find(value => /학습\s*기준\s*시간/.test(value)) ?? row.textContent;
       const rawTime = timing.match(/학습\s*기준\s*시간\s*[:：]\s*((?:\d+\s*(?:시간|분|초)\s*)+)/)?.[1];
-      if (!launch || !rawTime) return { number, title, unsupported: true };
+      if (!launch || !rawTime) return { number, title, unsupported: true,
+        reason: !button ? 'button' : !launch ? 'launch' : 'duration' };
       let seconds;
       try { seconds = duration(rawTime); }
       catch { return { number, title, unsupported: true }; }
@@ -70,8 +119,10 @@
     if (!rows.length || new Set(rows.map(r => r.number)).size !== rows.length ||
         new Set(known.map(r => r.chapter)).size !== known.length) throw Error('차시 목록을 확인할 수 없습니다.');
     if (rows.some((r, i) => i && r.number <= rows[i - 1].number)) throw Error('차시 순서를 확인할 수 없습니다.');
+    if (portal && new Set(known.map(row=>row.course).filter(Boolean)).size>1)
+      throw Error('서로 다른 과정의 버튼이 있습니다. 학습창을 확인해 주세요.');
     const title = doc.title.trim();
-    const fingerprint = JSON.stringify([title, rows.map(({number, title, chapter, seconds, launchPath, course}) =>
+    const fingerprint = portal ? JSON.stringify(["gg", route.enrollment]) : JSON.stringify([title, rows.map(({number, title, chapter, seconds, launchPath, course}) =>
       course ? [number, title, chapter, seconds, launchPath, course] : [number, title, chapter, seconds, launchPath])]);
     const dailyLimit = Number(doc.body.textContent.match(/1일\s*최대\s*(\d+)차시/)?.[1]) || null;
     const today = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Seoul'}).format(new Date());
@@ -111,5 +162,5 @@
     return state.message || '중지됨';
   }
   const playerInfo = value => globalThis.LessonPlayerUrl?.(value) ?? null;
-  globalThis.LessonCore = {duration, scan, active, format, describe, playerInfo, isDailyQuotaNotice, isLoginNotice, isFatalPlayerNotice};
+  globalThis.LessonCore = {homeRoute, duration, scan, active, format, describe, playerInfo, isDailyQuotaNotice, isLoginNotice, isFatalPlayerNotice};
 })();

@@ -186,3 +186,27 @@ test('player appearing during click preparation cancels dispatch and tentative t
   assert.equal(h.data.state.activeCourse,null);
   assert.match(h.data.state.lastClickDiagnostic.result,/취소/);
 });
+
+test('a fully rendered portal home holds new clicks and is not a loading player', async () => {
+  const url='https://edu.gg.go.kr/study/main.do?cmd=S&atlcNo=7654321&method=popStartNew';
+  const h=await harness('portal-home',{courses:[row('A')],extraTabs:[{id:9,url,status:'complete',openerTabId:1}]});
+  const execute=chrome.scripting.executeScript;
+  let text='나의 학습현황 01차시 학습기준시간 : 2분53초 누적학습시간 : 2초 학습하기';
+  chrome.scripting.executeScript=async request=>{
+    if (request.target.tabId!==9) return execute(request);
+    assert.equal(request.world,'ISOLATED');
+    const probe=Function('document','return ('+request.func.toString()+')()');
+    return [{result:probe({URL:url,body:{innerText:text}})}];
+  };
+  await h.send({type:'RUN_ONCE'});
+  assert.equal(h.data.state.stage,'PORTAL_HOME');
+  const {runtime}=await h.send({type:'GET_STATUS'});
+  assert.equal(runtime.pendingPlayerCount,0);
+  assert.equal(runtime.portalHomeCount,1);
+  assert.equal(runtime.learningTabs.find(t=>t.tabId===9).kind,'portal_home');
+  assert.equal(JSON.stringify(runtime).includes('7654321'),false);
+  text='이동 중';
+  await h.send({type:'RUN_ONCE'});
+  assert.equal(h.data.state.stage,'WAIT_CLASSROOM');
+  assert.deepEqual(h.attempts,[]);
+});

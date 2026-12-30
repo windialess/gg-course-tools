@@ -156,7 +156,14 @@ async function messageTab(tabId, message) {
     ]);
   } finally {clearTimeout(timer);}
 }
-const isHome = url => {try {const u=new URL(url);return u.origin==='https://smartlearning.hunet.co.kr' && u.pathname==='/Home/Index_9242.aspx';} catch {return false;}};
+const isHome = url => !!LessonCore.homeRoute(url);
+function sameHome(state,tab) {
+  if (!state || !tab || tab.id!==state.homeTab) return false;
+  const route=LessonCore.homeRoute(tab.url);
+  if (route?.kind==='portal')
+    return state.provider==='portal' && state.fingerprint===JSON.stringify(['gg',route.enrollment]);
+  return route?.kind==='hunet' && state.provider!=='portal';
+}
 const isPlayer = url => !!LessonCore.playerInfo(url);
 async function finish(state, message, phase='stopped', closeOnError=true, stopReason) {
   if (!state) return;
@@ -242,10 +249,13 @@ async function openCurrent(state) {
   await chrome.action.setBadgeText({text:String(row.number)});
 }
 async function start(message,sender) {
-  if (!isHome(sender.url)||sender.frameId!==0) throw Error('휴넷 과정 홈에서 시작해 주세요.');
+  if (!isHome(sender.url)||sender.frameId!==0) throw Error('지원하는 과정 홈에서 시작해 주세요.');
   if (LessonCore.active(await read())) throw Error('이미 실행 중입니다. 먼저 중지해 주세요.');
   const snapshot=await messageTab(sender.tab.id,{type:'SCAN_LESSONS'});
   if (!snapshot?.ok||snapshot.nonce!==message.nonce) throw Error(snapshot?.error||'과정 홈을 다시 확인해 주세요.');
+  const route=LessonCore.homeRoute(sender.url);
+  if (route.kind==='portal' && snapshot.data.fingerprint!==JSON.stringify(['gg',route.enrollment]))
+    throw Error('강좌가 변경되었습니다. 현재 과정 홈을 확인해 주세요.');
   if (await currentDailyBlock(snapshot.data.fingerprint)) throw Error('이 강좌에 오늘 학습 제한 안내가 표시되어 자동 진행을 중단했습니다. 해당 강좌의 학습 가능 여부를 확인해 주세요.');
   const chosen=snapshot.data.rows.find(r=>r.number===message.startNumber&&!r.complete&&!r.unsupported);
   if (!chosen) throw Error('미완료 차시를 선택해 주세요.');
@@ -266,7 +276,7 @@ async function start(message,sender) {
   }
   if (!queue.length||queue.some(r=>!Number.isInteger(r.seconds)||r.seconds<=0)) throw Error('학습기준시간이 유효하지 않습니다.');
   const state={phase:'opening',title:snapshot.data.title,fingerprint:snapshot.data.fingerprint,
-    homeTab:sender.tab.id,nonce:snapshot.nonce,queue,courseEnd:queue.at(-1).number===snapshot.data.rows.at(-1).number,
+    homeTab:sender.tab.id,provider:route.kind,nonce:snapshot.nonce,queue,courseEnd:queue.at(-1).number===snapshot.data.rows.at(-1).number,
     blockedChapterNumber:unsupportedIndex<0 ? null : remaining[unsupportedIndex].number,
     index:0,lastBeat:Date.now()};
   await write(state);await record('start',{chapterNumber:chosen.number,count:queue.length});
@@ -275,6 +285,7 @@ async function start(message,sender) {
 }
 function acceptedTab(state,tab) {
   if (!tab||tab.id===state.homeTab) return false;
+  if (state.provider==="portal") return tab.openerTabId===state.homeTab || tab.id===state.previousPlayerTab;
   return tab.openerTabId===state.homeTab ||
     state.createdTabIds?.includes(tab.id) || tab.id===state.previousPlayerTab;
 }
@@ -421,11 +432,46 @@ async function checkAlarm() {
     state.courseEnd===false?'이번 타이머 예약이 끝났습니다. 실제 학습 완료 여부는 과정 홈에서 확인해 주세요.':'마지막 차시의 예약 시간이 지났습니다. 실제 수료 여부는 과정 홈에서 확인해 주세요.','done');
   state.index+=1;await openCurrent(state);
 }
-async function diagnosticReport() {
-  await logging;
+// Prefer the requesting panel or focused home. A toolbar popup on the
+// learning list can still show the sole open home in a separate window.
+async function homeContext(sender) {
+  let home;
+  if (sender?.tab && isHome(sender.url)) home=sender.tab;
+  else {
+    const homes=(await chrome.tabs.query({})).filter(t=>isHome(t.url));
+    if (!homes.length) return null;
+    if (homes.length===1) home=homes[0];
+    else {
+      const [active]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+      home=homes.find(tab=>tab.id===active?.id);
+      if (!home) return {ambiguous:true};
+    }
+  }
+  try {
+    const data=await messageTab(home.id,{type:'HOME_CONTEXT'});
+    if (data?.summary) return {tabId:home.id,...data};
+  } catch {}
+  return {tabId:home.id,summary:'과정 홈 연결 대기',detail:'사이트 접근 권한을 확인하고 과정 홈을 새로고침해 주세요.'};
+}
+async function popupStatus(sender) {
+  const home=await homeContext(sender);
   const state=await read();
+  const running=LessonCore.active(state);
+  const same=home?.fingerprint && state?.fingerprint===home.fingerprint;
+  if (home?.ambiguous) return {detail:'여러 과정 홈이 열려 있습니다. 확인할 과정의 패널을 열어 주세요.'};
+  if (home) return {
+    detail:home.summary+'\n'+(running && !same ? '다른 강좌에서 타이머가 실행 중입니다.' : home.detail),
+    stopKey:running && same ? state.fingerprint : null
+  };
+  return running ? {detail:'실행 중인 타이머\n'+LessonCore.describe(state),stopKey:state.fingerprint}
+    : {detail:'학습목록에서 강좌를 열어 주세요. 과정 홈에서 자동 시작을 확인합니다.'};
+}
+async function diagnosticReport(home=null) {
+  await logging;
+  const last=await read();
+  const state=home && (!home.fingerprint || home.fingerprint!==last?.fingerprint) ? null : last;
   const events=(await chrome.storage.local.get(LessonDiag.KEY))[LessonDiag.KEY]||[];
-  const dailyBlock=await currentDailyBlock(state?.fingerprint);
+  const dailyBlock=await currentDailyBlock(home ? home.fingerprint : state?.fingerprint);
   const blockedCourseCount=Object.keys(await courseBlocks()).length;
   const report={
     schema:'lesson-timer-diagnostics-v2',
@@ -445,7 +491,7 @@ async function diagnosticReport() {
     probes:{},
     events:events.slice(-LessonDiag.MAX_EVENTS)
   };
-  let homeTab=state?.homeTab;
+  let homeTab=home?.tabId ?? state?.homeTab;
   if (!Number.isInteger(homeTab)) {
     try {
       const tabs=await chrome.tabs.query({});
@@ -462,6 +508,9 @@ async function diagnosticReport() {
       try {
         const d=await messageTab(tabId,{type:key==='home'?'DIAG_HOME':'DIAG_PLAYER'});
         if (d) report.probes[key]=key==='home' ? {
+          provider:['portal','hunet'].includes(d.provider)?d.provider:'unknown',
+          unknownLaunchCount:Number.isInteger(d.unknownLaunchCount)?d.unknownLaunchCount:0,
+          frameCount:Number.isInteger(d.frameCount)?d.frameCount:0,
           scanOk:!!d.scanOk,rowCount:d.rowCount||0,buttonCount:d.buttonCount||0,
           visibleButtonCount:d.visibleButtonCount||0,
           dailyLimit:Number.isInteger(d.dailyLimit)?d.dailyLimit:null,
@@ -487,8 +536,8 @@ async function diagnosticReport() {
   }
   return report;
 }
-async function downloadDiagnostics() {
-  const report=await diagnosticReport();
+async function downloadDiagnostics(sender) {
+  const report=await diagnosticReport(await homeContext(sender));
   const stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/T/,'-').slice(0,15);
   const filename=`lesson-timer-diagnostics-${stamp}.json`;
   const data='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(report,null,2));
@@ -497,22 +546,40 @@ async function downloadDiagnostics() {
   return {ok:true,filename};
 }
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  if (message?.type==='POPUP_STATUS') {
+    popupStatus(sender).then(respond,()=>respond({detail:'과정 홈 연결을 확인해 주세요.'}));
+    return true;
+  }
   if (!['START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;
   if (message.type==='TEST_NOTIFICATION') {notifyEnd(null,true).then(respond);return true;}
-  if (message.type==='STATUS') {read().then(async state=>{const fingerprint=typeof message.fingerprint==='string' ? message.fingerprint : state?.fingerprint; const block=await currentDailyBlock(fingerprint);respond({ok:true,state,dailyBlocked:!!block});},error=>respond({ok:false,error:error.message}));return true;}
+  if (message.type==='STATUS') {
+    read().then(async state=>{
+      const fingerprint=message.fingerprint;
+      const block=await currentDailyBlock(fingerprint);
+      // Preserve the single running timer lock, but never expose an old
+      // stopped course as the current course's status.
+      const relevant=LessonCore.active(state) || state?.fingerprint===fingerprint;
+      respond({ok:true,state:relevant?state:null,dailyBlocked:!!block});
+    }).catch(error=>respond({ok:false,error:error.message}));
+    return true;
+  }
   if (message.type==='DOWNLOAD_DIAGNOSTICS') {
-    downloadDiagnostics().then(respond,()=>respond({ok:false,error:'진단 파일 저장에 실패했습니다. Chrome의 다운로드 권한과 저장 위치를 확인해 주세요.'}));
+    downloadDiagnostics(sender).then(respond,()=>respond({ok:false,error:'진단 파일 저장에 실패했습니다. Chrome의 다운로드 권한과 저장 위치를 확인해 주세요.'}));
     return true;
   }
   enqueue(async()=>{
     if (message.type==='START') await start(message,sender);
-    if (message.type==='STOP') await finish(await read(),'사용자가 중지했습니다.','stopped',false);
+    if (message.type==='STOP') {
+      const current=await read();
+      if (LessonCore.active(current) && message.fingerprint===current.fingerprint)
+        await finish(current,'사용자가 중지했습니다.','stopped',false);
+    }
     if (message.type==='PLAYER_READY') await playerReady(message,sender);
     if (message.type==='LOGIN_NOTICE') {
       const state=await read();
       const tab=sender.tab;
       if (LessonCore.active(state) && tab &&
-          (tab.id===state.homeTab && isHome(tab.url) ||
+          (sameHome(state,tab) ||
            (tab.id===state.playerTab || acceptedTab(state,tab)) && matchesCurrentLesson(state,LessonCore.playerInfo(tab.url)))) {
         await pauseForLogin(state);
       }
@@ -524,7 +591,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       const expected=s?.queue?.[s.index];
       const matchesPlayer=!!player && !!expected && player.chapter===expected.chapter &&
         (!s.course || player.course===s.course) && (tab.id===s.playerTab || acceptedTab(s,tab));
-      const matchesHome=!!tab && tab.id===s?.homeTab && isHome(tab.url);
+      const matchesHome=sameHome(s,tab);
       if (message.type==='DAILY_LIMIT_NOTICE') {
         // Native quota alerts can arrive AFTER a timer finished, while the
         // next lecture was opened manually or by a different extension.

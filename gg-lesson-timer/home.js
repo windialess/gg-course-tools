@@ -1,4 +1,7 @@
 (() => {
+  const route = LessonCore.homeRoute(document.URL);
+  if (!route) return;
+  const portal = route.kind === 'portal';
   const nonce = crypto.randomUUID();
   const host = document.createElement('div');
   host.id = 'lesson-timer-panel';
@@ -6,9 +9,11 @@
   shadow.innerHTML = `<style>
     :host { all:initial; position:fixed; left:18px; top:50%; transform:translateY(-50%); max-height:calc(100vh - 36px); overflow:auto; z-index:2147483647; }
     section {width:min(300px, calc(100vw - 80px));padding:20px;background:#fff;color:#182133;border:1px solid #dce1e8;border-radius:16px;box-shadow:0 8px 32px #15233930;font:14px/1.5 -apple-system,sans-serif}
-    h2{margin:0 0 8px;font-size:18px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><h2>차시 이동 타이머 <small class="small">v0.2.12 개선판</small></h2>
-    <p class="small"><strong>자동 시작 켜짐</strong> · 과정 홈을 열면 자동으로 시작을 시도합니다.</p>
+    h2{margin:0 0 8px;font-size:18px} #summary{color:#15549e;font-weight:600}
+    #fold{float:right;padding:2px 7px;font-size:12px;background:white;color:#344663}
+    section.folded{width:auto;padding:10px} .folded h2{display:inline;margin-right:12px;font-size:14px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
+    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.3.0 개선판</small></h2>
+    <div id="body"><p id="summary"></p><p class="small"><strong>자동 시작 켜짐</strong> · 실행 방법을 확인한 차시만 시작합니다.</p>
     <p id="status" role="status"></p>
     <div id="manual-start" hidden>
       <label for="lesson">수동으로 시작할 차시</label><select id="lesson"></select>
@@ -16,8 +21,17 @@
     </div>
     <button type="button" id="stop" hidden disabled>중지</button>
     <button id="diagnostics" class="secondary">진단 파일 저장 (JSON)</button><p class="small" id="diag-status" role="status"></p>
-    <p class="small">실행 중에는 과정 홈과 강의창을 열어 두세요.</p></section>`;
+    <p class="small">실행 중에는 과정 홈과 강의창을 열어 두세요.</p></div></section>`;
   document.documentElement.append(host);
+  const fold = shadow.querySelector('#fold');
+  fold.addEventListener('click', () => {
+    const hidden = shadow.querySelector('section').classList.toggle('folded');
+    shadow.querySelector('#body').hidden = hidden;
+    fold.textContent = hidden ? '펼치기' : '접기';
+    fold.setAttribute('aria-expanded', String(!hidden));
+  });
+  const summary = shadow.querySelector('#summary');
+  const provider = portal ? '인재개발원' : '휴넷';
   const select = shadow.querySelector('#lesson');
   const manualStart = shadow.querySelector('#manual-start');
   const start = shadow.querySelector('#start');
@@ -35,14 +49,20 @@
   let starting = false;
   let dailyBlocked = false;
   let optionsKey = '';
-  const snapshot = controls => LessonCore.scan(document, controls);
+  const snapshot = controls => {
+    const current = LessonCore.homeRoute(document.URL);
+    if (current?.kind !== route.kind || current.enrollment !== route.enrollment)
+      throw Error('과정이 바뀌었습니다. 학습창을 새로고침해 주세요.');
+    return LessonCore.scan(document, controls);
+  };
   function hasVisibleNotice(predicate) {
     return [...document.querySelectorAll('[role="alertdialog"], [role="dialog"], .modal, .swal2-popup, .ui-dialog, .layerPopup')]
       .some(el => el.getClientRects().length && predicate(el.textContent));
   }
-  function render() {
+  function render(current) {
     try {
-      const data = snapshot();
+      const data = current || snapshot();
+      summary.textContent = provider + ' 과정 홈 · ' + data.rows.length + '개 차시 확인';
       const firstPending = data.rows.find(row => !row.complete);
       const available = data.rows.filter(row => !row.complete && !row.unsupported);
       const key = JSON.stringify(available);
@@ -61,32 +81,45 @@
       manualStart.hidden = !canStartManually;
       start.disabled = !canStartManually;
       select.disabled = !canStartManually;
-      stop.hidden = !running;
-      stop.disabled = !connected || !running;
+      stop.hidden = !running || !sameCourse;
+      stop.disabled = !connected || !running || !sameCourse;
       let detail = connectionError || localError;
       if (!detail) {
         if (dailyBlocked) detail = '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
         else if (starting) detail = '강의창을 열고 있습니다…';
         else if (running && !sameCourse) detail = '다른 강좌에서 차시 타이머가 실행 중입니다.';
-        else if (sameCourse || state?.stopReason === 'login-required') detail = LessonCore.describe(state);
+        else if (firstPending?.reason === 'launch' && !running) detail = firstPending.number + '차시의 실행 방식을 확인할 수 없습니다. 해당 차시 옆 학습하기를 직접 눌러 주세요. 타이머는 대기합니다.';
+        else if (sameCourse) detail = LessonCore.describe(state);
         else if (firstPending?.unsupported) detail = firstPending.number + '차시의 버튼 또는 기준시간을 확인할 수 없습니다. 과정 화면을 확인해 주세요.';
         else if (!available.length) detail = '미완료 차시가 없습니다.';
         else detail = autoStartAttempted ? '이어가려면 차시를 선택하고 수동 시작을 누르세요.' : '자동 시작을 준비하고 있습니다…';
       }
       if (status.textContent !== detail) status.textContent = detail;
     } catch (e) {
+      summary.textContent = provider + ' · 화면 확인 중';
+      stop.hidden = true;
+      stop.disabled = true;
       manualStart.hidden = true;
       start.disabled = true;
       status.textContent = e.message;
     }
   }
   chrome.runtime.onMessage.addListener((m, _sender, respond) => {
+    if (m?.type === 'HOME_CONTEXT') {
+      let fingerprint = null;
+      try { fingerprint = snapshot().fingerprint; } catch {}
+      respond({ fingerprint, detail: status.textContent, summary: summary.textContent });
+      return;
+    }
     if (m?.type === 'DIAG_HOME') {
       let scanOk = false, rowCount = 0, data = null;
       const controls = new Map();
       try {data = snapshot(controls); scanOk = true; rowCount = data.rows.length;} catch {}
       const buttons = [...controls.values()];
-      respond({scanOk, rowCount, buttonCount:buttons.length,
+      respond({scanOk, rowCount, provider:route.kind,
+        unknownLaunchCount:data?.rows.filter(r=>r.reason==='launch').length ?? 0,
+        frameCount:document.querySelectorAll('iframe,frame').length,
+        buttonCount:buttons.length,
         visibleButtonCount:buttons.filter(b => !!b.getClientRects().length).length,
         dailyLimit:scanOk ? data.dailyLimit : null,
         completedToday:scanOk ? data.completedToday : null,
@@ -98,7 +131,7 @@
     if (!['SCAN_LESSONS','OPEN_LESSON'].includes(m?.type)) return;
     try {
       const controls = new Map();
-      const loginNotice = hasVisibleNotice(LessonCore.isLoginNotice);
+      const loginNotice = hasVisibleNotice(LessonCore.isLoginNotice) || !!document.querySelector('input[type=password]')?.getClientRects().length;
       if (loginNotice) {respond({ok:false, reason:'login-required', error:'과정 홈 로그인 안내를 확인해 주세요.'}); return;}
       const data = snapshot(controls);
       // Detect only an explicit quota error, never the ordinary course-level guide.
@@ -111,8 +144,17 @@
       const row = data.rows.find(r => r.number === m.row.number && r.chapter === m.row.chapter);
       if (!row || row.complete || row.seconds !== m.row.seconds) throw Error('차시 상태가 바뀌었습니다. 목록을 확인한 뒤 다시 시작해 주세요.');
       const button = controls.get(row.number);
-      if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) {
+      if (!button || row.unsupported || button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.getClientRects().length) {
         throw Error('학습하기 버튼을 찾을 수 없습니다.');
+      }
+      // Keep the portal's native popup behaviour. The Hunet window hook is
+      // intentionally only registered on the Hunet home.
+      if (portal) {
+        if (row.launchPath !== m.row.launchPath || row.course !== m.row.course)
+          throw Error('차시 실행 정보가 변경됐습니다. 다시 확인해 주세요.');
+        button.click();
+        respond({ok:true});
+        return;
       }
       const requestId = crypto.randomUUID();
       let armed = false;
@@ -152,9 +194,9 @@
     await startSelected();
   });
   stop.addEventListener('click', async event => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || stop.disabled) return;
     autoStartAttempted = true;
-    try {const reply = await chrome.runtime.sendMessage({type:'STOP'}); state=reply.state; localError='';}
+    try {const reply = await chrome.runtime.sendMessage({type:'STOP',fingerprint:state?.fingerprint}); state=reply.state; localError='';}
     catch {localError='확장 프로그램을 꺼서 중지해 주세요.';}
     render();
   });
@@ -166,29 +208,33 @@
   async function pollStatus() {
     if (polling || invalidated) return;
     polling = true;
-    let timeout;
+    let timeout, redraw;
     try {
+      const requested = snapshot();
       const reply = await Promise.race([
-        chrome.runtime.sendMessage({type:'STATUS',fingerprint:snapshot().fingerprint}),
+        chrome.runtime.sendMessage({type:'STATUS',fingerprint:requested.fingerprint}),
         new Promise((_, reject) => {timeout=setTimeout(() => reject(Error('status timeout')),4000);})
       ]);
       if (!reply?.ok) throw Error(reply?.error || 'status unavailable');
+      const data = autoStartAttempted ? requested : snapshot();
+      if (data.fingerprint !== requested.fingerprint) return;
       state = reply.state;
       dailyBlocked = !!reply.dailyBlocked;
       connected = true;
       connectionError = '';
-      render();
+      redraw = data;
       if (!autoStartAttempted) {
+        render(data);
         autoStartAttempted = true;
-        const data = snapshot();
         // Retry an error only once on a newly opened home document. Preserve
         // explicit user stops, active timers and completed runs in this course.
         const userStopped = state?.stopReason === 'user' || state?.message === '사용자가 중지했습니다.';
         const previousError = state?.phase === 'stopped' && !userStopped;
         const anotherCourse = state && state.fingerprint !== data.fingerprint;
         const next = data.rows.find(row => !row.complete);
-        if (!dailyBlocked && !['login-required','lesson-format-unknown'].includes(state?.stopReason) && next && !next.unsupported &&
+        if (!dailyBlocked && (anotherCourse || !['login-required','lesson-format-unknown'].includes(state?.stopReason)) && next && !next.unsupported &&
             (!state || (!LessonCore.active(state) && (anotherCourse || previousError))) && select.options.length) {
+          redraw = null;
           await startSelected();
         }
       }
@@ -204,7 +250,7 @@
     } finally {
       clearTimeout(timeout);
       polling = false;
-      render();
+      render(redraw);
     }
   }
   const pollTimer = setInterval(pollStatus, 1000);

@@ -34,7 +34,8 @@ export function isLearningLauncherUrl(raw) {
   try {
     const url = new URL(raw);
     return url.origin === 'https://edu.gg.go.kr' &&
-      url.pathname.toLowerCase() === '/study/main.do' &&
+      url.pathname === '/study/main.do' && !url.username && !url.password &&
+      ['method','cmd','atlcNo'].every(key => url.searchParams.getAll(key).length===1) &&
       url.searchParams.get('method') === 'popStartNew' &&
       url.searchParams.get('cmd') === 'S' &&
       /^\d+$/.test(url.searchParams.get('atlcNo') || '');
