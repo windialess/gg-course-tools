@@ -1,4 +1,4 @@
-importScripts('player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js');
+importScripts('player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
 const KEY = 'lessonTimer';
 const HEARTBEAT = 'lesson-heartbeat';
 const DEADLINE = 'lesson-deadline';
@@ -163,11 +163,11 @@ const record = (code, facts = {}) => {
   }).catch(() => {});
   return logging;
 };
-async function messageTab(tabId, message) {
+async function messageTab(tabId, message, documentId) {
   let timer;
   try {
     return await Promise.race([
-      chrome.tabs.sendMessage(tabId, message),
+      documentId ? chrome.tabs.sendMessage(tabId,message,{documentId}) : chrome.tabs.sendMessage(tabId,message),
       new Promise((_,reject) => {timer=setTimeout(() => reject(Error('페이지 응답 대기시간 초과')),MESSAGE_TIMEOUT);})
     ]);
   } finally {clearTimeout(timer);}
@@ -183,10 +183,14 @@ function sameHome(state,tab) {
 const isPlayer = url => !!LessonCore.playerInfo(url);
 async function finish(state, message, phase='stopped', closeOnError=true, stopReason) {
   if (!state) return;
+  const current=state.run?.players?.at(-1);
+  if (current?.deadline && state.dueAt) current.deadline=Math.max(current.deadline,state.dueAt);
   state.phase=phase;state.message=message;state.dueAt=null;state.creditUntil=null;
   state.stopReason=stopReason ?? (phase==='done' ? 'timer-ended' : message==='사용자가 중지했습니다.' ? 'user': message.startsWith('일일 학습 한도') ? 'daily-limit':'error');
   await write(state);
   await record('finish', {phase, chapterNumber:state.queue[state.index]?.number, reason:state.stopReason});
+  if (!['error','video','cleanup-blocked'].includes(state.stopReason))
+    await chrome.alarms.clear(CLEANUP_WATCH);
   await chrome.alarms.clear(HEARTBEAT);
   await chrome.alarms.clear(DEADLINE);
   await chrome.action.setBadgeText({text:phase==='done'?'끝':'중지'});
@@ -402,6 +406,7 @@ async function attachPlayer(state,tab,documentId,documentToken,signal,launchTag)
   state.startedAt=Date.now();state.lastBeat=Date.now();
   state.playerVerifiedAt=state.startedAt;
   state.dueAt=state.startedAt+(row.seconds+STUDY_BUFFER_SECONDS)*1000;
+  await armCleanup(state);
   await write(state);await chrome.alarms.create(DEADLINE,{when:state.dueAt});
   if (state.run && !state.run.sequential && state.index>0) await Settlement.tidyPrevious(state);
   await record('player-attached',{chapterNumber:row.number,...LessonDiag.tabPath(tab.url),signal});
@@ -427,10 +432,14 @@ async function recoverOpeningPlayer(state) {
   }
   const tab=candidates[0];
   try {
-    const check=await messageTab(tab.id,{type:'CHECK_PLAYER'});
+    let doc;
+    if (state.run?.sequential && chrome.webNavigation) {
+      try {doc=(await chrome.webNavigation.getFrame({tabId:tab.id,frameId:0}))?.documentId;} catch {}
+    }
+    const check=await messageTab(tab.id,{type:'CHECK_PLAYER'},doc);
     if (check?.signal==='login') {
       await pauseForLogin(state);
-    } else if (check?.ok && await attachPlayer(state,tab,null,check.documentToken,check.signal||'recovered',check.launchTag)) {
+    } else if (check?.ok && await attachPlayer(state,tab,doc,check.documentToken,check.signal||'recovered',check.launchTag)) {
       await record('player-recovered',{result:'ok'});
     } else await record('player-pending',{reason:check?.signal||'media-not-ready'});
   } catch {await record('player-check-unavailable',{reason:'content-script-missing'});}
@@ -458,6 +467,13 @@ async function checkAlarm() {
   if (!home?.ok) {
     state.homeUnavailableSince??=now;state.lastBeat=now;
     await record('home-unavailable',{reason:'scan-no-response',phase:state.phase});
+    if (state.run?.sequential && state.phase==='waiting' && state.run.players.at(-1)?.owned) {
+      state.playerVerifiedAt??=now;
+      state.playerCheckFailures=(state.playerCheckFailures||0)+1;
+      state.message='과정 홈 응답 대기 · 자동 재검사 중';
+      await write(state);
+      return;
+    }
     if (state.phase==='opening'?now>=state.dueAt:now-state.homeUnavailableSince>=HOME_RECONNECT_TIMEOUT)
       return finish(state,'과정 홈 응답을 확인하지 못했습니다. 로그인 또는 열린 팝업을 확인해 주세요.');
     await write(state);return;
@@ -490,7 +506,7 @@ async function checkAlarm() {
       }
     } catch {}
     if (check?.signal==='login') return pauseForLogin(state);
-    const valid=!!check?.ok && (!state.playerToken || !!check.documentToken) &&
+    const valid=(check?.ok || PlayerSession.samePlayerShell(state,check)) && (!state.playerToken || !!check.documentToken) &&
       (!isNative(state) || state.playerToken===check.documentToken);
     if (!valid) {
       state.playerVerifiedAt??=state.lastBeat;
@@ -498,6 +514,14 @@ async function checkAlarm() {
       state.lastBeat=now;
       await write(state);
       await record('player-check-failed',{attempt:state.playerCheckFailures,reason:check?.signal||'probe-failed'});
+      if (state.playerCheckFailures>=PLAYER_CHECK_RETRIES && state.run?.sequential &&
+          state.run.players.at(-1)?.owned) {
+        const tabs=await chrome.tabs.query({});
+        if (!tabs.some(tab=>tab.id===state.playerTab)) return HunetSequence.settle(state);
+        state.message='강의창 응답 대기 · 연결을 자동으로 다시 확인합니다.';
+        await write(state);
+        return;
+      }
       if (state.playerCheckFailures>=PLAYER_CHECK_RETRIES)
         return finish(state,'강의 화면을 연속으로 확인하지 못했습니다. 진단 파일을 저장해 주세요.','stopped',false,'video');
       return;
@@ -818,6 +842,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   });return true;
 });
 chrome.alarms.onAlarm.addListener(alarm=>{
+  if (alarm.name===CLEANUP_WATCH) return enqueue(cleanupWatch).catch(()=>record('close-player',{result:'watch-retry'}));
   if ([HEARTBEAT,DEADLINE].includes(alarm.name)) enqueue(checkAlarm).catch(fail);
   else if (alarm.name.startsWith(QUOTA_RETRY_PREFIX)) enqueue(async()=>{
     const tabId=Number(alarm.name.slice(QUOTA_RETRY_PREFIX.length));
@@ -943,10 +968,26 @@ async function syncMaster() {
 }
 var switchReady=syncMaster().catch(()=>{masterOff=true;});
 chrome.runtime.onMessageExternal?.addListener((m,sender,respond)=>{
-  if (!peer || sender.id!==peer || m?.type!=='MONITOR_SWITCH' || typeof m.enabled!=='boolean') return;
+  if (!peer || sender.id!==peer) return;
+  // The renderer may be blocked by confirm(). Never queue this behind a
+  // message to that renderer. The companion checks the exact dialog text.
+  if (m?.type==='PLAYER_DIALOG' && Number.isInteger(m.tabId)) {
+    (async()=>{
+      await switchReady;
+      const tab=await chrome.tabs.get(m.tabId);
+      const s=await read(), p=s?.run?.players?.at(-1);
+      return !!(!masterOff && s?.run?.sequential && ['waiting','cleaning'].includes(s.phase) &&
+        p?.token && p.token===s.playerToken && p.tag && p.index===s.index && s.playerTab===m.tabId &&
+        LessonCore.playerInfo(tab.url)?.host==='study.hunet.co.kr' &&
+        PlayerSession.matches(s,p,tab,true,true));
+    })().then(ok=>respond({ok}),()=>respond({ok:false}));
+    return true;
+  }
+  if (m?.type!=='MONITOR_SWITCH' || typeof m.enabled!=='boolean') return;
   switchVersion++;
   masterOff=!m.enabled;
   enqueue(async()=>{
+    if (!m.enabled) await chrome.alarms.clear(CLEANUP_WATCH);
     await chrome.storage.local.set({masterOff:!m.enabled});
     const current=await read();
     if (!m.enabled && LessonCore.active(current))

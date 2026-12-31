@@ -12,7 +12,7 @@
     h2{margin:0 0 8px;font-size:18px} #summary{color:#15549e;font-weight:600}
     #fold{float:right;padding:2px 7px;font-size:12px;background:white;color:#344663}
     section.folded{width:auto;padding:10px} .folded h2{display:inline;margin-right:12px;font-size:14px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.6.0 연속 진행</small></h2>
+    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.6.1 연속 진행</small></h2>
     <div id="body"><p id="summary"></p><p class="small"><strong>자동 시작 켜짐</strong> · 실행 방법을 확인한 차시만 시작합니다.</p>
     <p id="status" role="status"></p>
     <details id="manual-start" hidden><summary>고급 설정 · 직접 시작</summary>

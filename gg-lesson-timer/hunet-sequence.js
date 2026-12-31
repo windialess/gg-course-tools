@@ -5,7 +5,15 @@
   const api = {
     get: id => chrome.tabs.get(id),
     probe: id => messageTab(id, {type:'CHECK_PLAYER'}),
-    remove: id => chrome.tabs.remove(id),
+    async remove(id) {
+      if (masterOff) throw Error('stopped');
+      let timeout;
+      try {
+        await Promise.race([chrome.tabs.remove(id), new Promise((_,reject)=>{
+          timeout=setTimeout(()=>reject(Error('close-timeout')),10000);
+        })]);
+      } finally {clearTimeout(timeout);}
+    },
     log: (...args) => record(...args)
   };
 
@@ -37,6 +45,7 @@
     if (!player || player.tab !== s.playerTab || player.index !== s.index)
       throw Error('실행 창 기록을 확인할 수 없습니다.');
     if (!player.elapsed) await record('timer-elapsed', {chapterNumber:player.number});
+    if (player.deadline) player.deadline=Math.max(player.deadline,s.dueAt);
     player.elapsed = true;
     // Media state is diagnostic only. The verified lesson deadline controls closure.
     player.playback = PlayerSession.playback(check);
@@ -93,11 +102,9 @@
     }
 
     const delays = player.closed ? creditDelays : closeDelays;
-    const wait = delays[run.checks++];
+    const wait = delays[run.checks++] ?? (player.closed ? null : 180);
     if (!wait) {
       run.nextAt = null;
-      if (!player.closed)
-        return finish(s, '강의창의 종료를 확인하지 못했습니다. 학습을 마쳤다면 해당 창만 닫아 주세요.', 'stopped', false, 'cleanup-blocked');
       return finish(s, '사이트 진도가 아직 반영되지 않았습니다. 과정 홈에서 차시 완료를 확인해 주세요.', 'stopped', false, 'check-completion');
     }
     run.nextAt = Date.now() + wait * 1000;
@@ -128,5 +135,5 @@
     await openCurrent(s);
   }
 
-  globalThis.HunetSequence = {active, begin, settle, resume, refresh, quota};
+  globalThis.HunetSequence = {active, begin, settle, resume, refresh, quota, remove:api.remove};
 })();

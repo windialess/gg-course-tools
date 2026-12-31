@@ -82,7 +82,7 @@ async function sessionNotice({tabId,binding,accept}) {
   await setStatus(current,'LOGIN_REQUIRED','설문창에 중복 로그인 안내가 표시되어 학습목록에서 로그인 상태를 다시 확인합니다.');
   try { await accept(); } finally { await followUp(); }
 }
-const quotaWatcher = createQuotaWatcher({ onSession:sessionNotice, onLimit: handleDailyLimit, onSurvey: handleSurveyNotice, onError: quotaError });
+const quotaWatcher = createQuotaWatcher({ allowNext:control.allowNext, onSession:sessionNotice, onLimit: handleDailyLimit, onSurvey: handleSurveyNotice, onError: quotaError });
 const SURVEY_HOME = {kind:'course_home'};
 
 async function quotaError(error) {
@@ -132,8 +132,11 @@ async function watchOpenCourses(settings, state, tabs) {
       if (settings.autoContinue) await quotaWatcher.watch(tab, SURVEY_HOME);
       continue;
     }
-    if (!active || !isClassroomUrl(url)) continue;
-    if (active.source === 'manual' && active.classroomTabId !== tab.id) continue;
+    if (!isClassroomUrl(url)) continue;
+    if (!active || (active.source === 'manual' && active.classroomTabId !== tab.id)) {
+      if (url.startsWith('https://study.hunet.co.kr/')) await quotaWatcher.watch(tab,{kind:'timer_only'});
+      continue;
+    }
     await quotaWatcher.watch(tab, active);
   }
 }

@@ -43,3 +43,22 @@ test('only informational duplicate logout alert on the bound GG survey can be ac
    assert.equal(handled,Object.keys(change).length?0:1);
  }
 });
+test('only the active paired Hunet player declines the exact next lesson confirm',async()=>{
+ let event,owned=false;
+ const calls=[],gate={settings:{enabled:true}};
+ const api=globalThis.chrome={runtime:{getManifest:()=>({externally_connectable:{ids:['timer']}}),
+ sendMessage:async(id,m)=>({ok:owned&&id==='timer'&&m.tabId===4&&m.type==='PLAYER_DIALOG'})},
+ storage:{local:{get:async()=>gate}},debugger:{attach:async()=>{},onDetach:{addListener(){}},
+ onEvent:{addListener:f=>event=f},sendCommand:async(t,k,p)=>{if(k==='Page.handleJavaScriptDialog')calls.push(p)}}};
+ const w=createQuotaWatcher({allowNext:coordinator(api).allowNext,onError:e=>{throw e}});
+ const url='https://study.hunet.co.kr/Study/WMain.aspx?courseCd=X&chapterNo=05';
+ await w.configure(true);await w.watch({id:4,url},{kind:'timer_only'});
+ async function send(change={}) {
+   event({tabId:4},'Page.javascriptDialogOpening',{url,type:'confirm',message:'다음 차시를 학습하시겠습니까?',...change});
+   await new Promise(r=>setImmediate(r));
+ }
+ await send();owned=true;
+ await send({message:'시험을 제출하시겠습니까?'});await send({url:'https://example.org'});await send({type:'prompt'});
+ gate.automationOff=true;await send();gate.automationOff=false;await send();
+ assert.deepEqual(calls,[{accept:false}]);
+});

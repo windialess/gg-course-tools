@@ -19,10 +19,11 @@ function isSurveyAlert({url, message}) {
 
 // No Runtime/DOM/Network commands. Page events reveal native alert text.
 // Only the caller may approve accepting and closing a bound quota tab.
-export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError }) {
+export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError, allowNext }) {
   const watched = new Map();
   const pending = new Set();
   const handling = new Set();
+  const dialogs = new Map();
   let enabled = false;
 
   async function watch(tab, binding) {
@@ -60,6 +61,7 @@ export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError }) {
     enabled = Boolean(value);
     if (!enabled) {
       const ids = [...watched.keys()];
+      dialogs.clear();
       watched.clear();
       for (const tabId of ids) {
         try { await chrome.debugger.detach({ tabId }); } catch {}
@@ -68,9 +70,30 @@ export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError }) {
   }
 
   chrome.debugger?.onEvent.addListener((source, method, params) => {
-    if (!enabled || method !== 'Page.javascriptDialogOpening' || params?.type !== 'alert' ||
+    if (method==='Page.javascriptDialogClosed') {
+      dialogs.delete(source.tabId);
+      return;
+    }
+    if (!enabled || method !== 'Page.javascriptDialogOpening' || !params ||
         !watched.has(source.tabId) || handling.has(source.tabId)) return;
     const binding = watched.get(source.tabId);
+    if (params.type === 'confirm' && allowNext && binding.kind!=='course_home' &&
+        binding.kind!=='survey_form' && /^다음차시를학습하시겠습니까[?？]?$/.test(String(params.message).replace(/\s+/gu,''))) {
+      try { if (new URL(params.url).origin!=='https://study.hunet.co.kr') return; } catch { return; }
+      const id=source.tabId;
+      const ticket=Symbol();
+      dialogs.set(id,ticket);
+      // Decline the site's parallel launch. The timer owns the next transition.
+      void (async()=>{
+        try {
+          if (await allowNext(id) && enabled && dialogs.get(id)===ticket && watched.has(id))
+            await chrome.debugger.sendCommand({tabId:id},'Page.handleJavaScriptDialog',{accept:false});
+        } catch (error) { await onError(error); }
+        finally { if (dialogs.get(id)===ticket) dialogs.delete(id); }
+      })();
+      return;
+    }
+    if (params.type!=='alert' || binding.kind==='timer_only') return;
     const quota = binding.kind !== 'course_home' && isClassroomUrl(params.url) && isQuotaNotice(params.message);
     const survey = binding.kind === 'course_home' && isSurveyAlert(params);
     const session=binding.kind==='survey_form' && onSession &&
@@ -89,6 +112,7 @@ export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError }) {
     })();
   });
   chrome.debugger?.onDetach.addListener((source, reason) => {
+    dialogs.delete(source.tabId);
     const owned = watched.delete(source.tabId);
     if (owned && enabled && reason !== 'target_closed' && !handling.has(source.tabId)) {
       void onError(new Error('한도 안내 감지 연결이 해제됐습니다. 다음 검사에서 다시 연결합니다.'));

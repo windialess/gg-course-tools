@@ -31,11 +31,17 @@
     }
     return true;
   }
-  function matches(s,p,tab,release=false) {
+  function matches(s,p,tab,release=false,dialog=false) {
     if (!p.owned || (!p.elapsed && !release) || p.closed || p.tab===s.homeTab || tab?.id!==p.tab ||
-        tab.pendingUrl || (tab.openerTabId??null)!==p.opener || tab.status==='loading') return false;
+        tab.pendingUrl || (tab.openerTabId!=null && tab.openerTabId!==s.homeTab) || (!dialog && tab.status==='loading')) return false;
     const info=LessonCore.playerInfo(tab.url);
     return info?.course===p.course && info?.chapter===p.chapter;
+  }
+  function samePlayerShell(s,check) {
+    const p=s.run?.players?.at(-1);
+    return !!(s.run?.sequential && p?.owned && !p.closed && p.tab===s.playerTab &&
+      p.token && p.token===check?.documentToken && p.tag && p.tag===check.launchTag &&
+      check.signal==='player-not-found');
   }
   function playback(check) {
     if (!check?.ok || !Number.isInteger(check.mediaId)) return null;
@@ -44,20 +50,23 @@
       currentSeconds:seconds(check.currentTime),durationSeconds:seconds(check.duration)};
   }
   async function close(s, p, api, release=false) {
-    if (!p.owned || p.attempts>=4 || p.nextAt>Date.now()) return;
+    if (!p.owned || (!s.run.sequential && p.attempts>=4) || p.nextAt>Date.now()) return;
     try {
       const tab=await api.get(p.tab);
       if (!matches(s,p,tab,release)) {
-        p.owned=false;
-        p.reason='changed-tab';
+        // Loading and pending navigation are observations, not revocation.
+        // No close until the URL, opener, document and launch tag all agree.
+        if (!s.run.sequential) p.owned=false;
+        p.reason=tab?.pendingUrl || tab?.status==='loading' ? 'loading' : 'changed-tab';
       } else {
         const check=await api.probe(p.tab);
         if (check?.signal==='login') return 'login';
-        if (!check?.ok || !check.documentToken) throw Error('no-response');
-        if (check.documentToken!==p.token || check.launchTag!==p.tag ||
-            !matches(s,p,await api.get(p.tab),release)) {
+        if ((!check?.ok && !samePlayerShell(s,check)) || !check.documentToken) throw Error('no-response');
+        if (check.documentToken!==p.token || check.launchTag!==p.tag) {
           p.owned=false;
           p.reason='changed-document';
+        } else if (!matches(s,p,await api.get(p.tab),release)) {
+          p.reason='changed-tab';
         } else {
           p.attempts++;
           await api.remove(p.tab);
@@ -98,5 +107,5 @@
         playback:p.playback||null,
         status:p.closed || p.reason || (p.owned?'attached':'protected')}))};
   }
-  globalThis.PlayerSession={create,pending,attach,observe,sweep,close,playback,reconcile,summary};
+  globalThis.PlayerSession={create,pending,matches,samePlayerShell,attach,observe,sweep,close,playback,reconcile,summary};
 })();

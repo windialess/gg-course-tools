@@ -18,6 +18,7 @@ function harness(count=4, legacy=false) {
   const data={fingerprint:'private-fp',title:'private-title',rows:Array.from({length:count},(_,i)=>
     ({number:i+5,chapter:'0'+(5+i),seconds:20,course:'TEST',complete:false}))};
   const chrome={
+    webNavigation:{getFrame:async({tabId})=>({url:tabs[tabId].url,documentId:tabs[tabId].doc||'doc-'+tabId,documentLifecycle:'active'})},
     storage:{session:area(session),local:area(local)},
     tabs:{query:async()=>structuredClone(Object.values(tabs)),get:async id=>structuredClone(tabs[id]),
       sendMessage:async(id,m)=>{
@@ -32,7 +33,7 @@ function harness(count=4, legacy=false) {
       },onCreated:event('created'),onRemoved:event('removed')},
     alarms:{create:async(k,v)=>alarms.set(k,v),clear:async k=>alarms.delete(k),onAlarm:event('alarm')},
     action:{setBadgeText:async()=>{}},notifications:{create:async()=>{}},
-    runtime:{getURL:String,getManifest:()=>({version:'0.6.0',externally_connectable:{ids:['paired']}}),onMessageExternal:event('external'),onMessage:event('message'),onStartup:event('startup')}
+    runtime:{getURL:String,getManifest:()=>({version:'0.6.1',externally_connectable:{ids:['paired']}}),onMessageExternal:event('external'),onMessage:event('message'),onStartup:event('startup')}
   };
   function restart() {
     ctx=vm.createContext({chrome,URL,crypto,Date:Clock,Intl,console,setTimeout,clearTimeout});
@@ -41,7 +42,7 @@ function harness(count=4, legacy=false) {
   }
   restart();
   const state=()=>session.lessonTimer;
-  const send=(msg,tab=home)=>new Promise(resolve=>listeners.message(msg,{tab,url:tab.url,frameId:0},resolve));
+  const send=(msg,tab=home)=>new Promise(resolve=>listeners.message(msg,{tab,url:tab.url,documentId:'doc-'+tab.id,frameId:0},resolve));
   async function start(manual=false, startNumber=5) {
     const result=await send({type:'START',nonce:'nonce',startNumber,manual});
     if (legacy && result.ok) delete state().run.sequential;
@@ -58,7 +59,7 @@ function harness(count=4, legacy=false) {
     assert.equal(state().phase,'waiting');
   }
   async function tick(seconds=30){now+=seconds*1000;await ctx.checkAlarm();}
-  return {local,listeners,checkpoint:()=>'lesson-checkpoint-'+ctx.courseToken(data.fingerprint),session,state,closed,tabs,checks,fail,data,alarms,start,open,tick,restart,send,
+  return {watch:async(seconds=0)=>{now+=seconds*1000;await listeners.alarm({name:'lesson-cleanup-watch'});},local,listeners,checkpoint:()=>'lesson-checkpoint-'+ctx.courseToken(data.fingerprint),session,state,closed,tabs,checks,fail,data,alarms,start,open,tick,restart,send,
     report:()=>ctx.diagnosticReport(),removed:async id=>{delete tabs[id];await listeners.removed(id);}};
 }
 
@@ -330,4 +331,56 @@ test('global stop survives restart, excludes unrelated senders and allows explic
  assert.equal((await h.start()).ok,false);
  await change(true);await h.removed(20);
  assert.equal((await h.start()).ok,true);
+});
+
+test('next lesson dialog approval is restricted to the active owned player and paired clicker',async()=>{
+ const h=harness(2);await h.start();await h.open();
+ const ask=async(tabId=20)=>new Promise(resolve=>h.listeners.external({type:'PLAYER_DIALOG',tabId},{id:'paired'},r=>resolve(r.ok)));
+ assert.equal(await ask(),true);assert.equal(await ask(10),false);
+ h.tabs[20].openerTabId=99;assert.equal(await ask(),false);
+ delete h.tabs[20].openerTabId;assert.equal(await ask(),true);
+ await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
+ assert.equal(await ask(),false);
+});
+test('temporary loading then four failed removals survive restart and open only one credited successor',async()=>{
+ const h=harness(2);await h.start();await h.open();h.tabs[20].status='loading';
+ await h.tick();assert.equal(h.state().phase,'cleaning');assert.deepEqual(h.closed,[]);
+ h.tabs[20].status='complete';h.fail.add(20);
+ for(const t of [30,60,180,180])await h.tick(t);
+ assert.equal(h.state().run.players[0].attempts,4);
+ h.restart();h.fail.clear();await h.tick(180);assert.deepEqual(h.closed,[20]);
+ assert.equal(h.state().phase,'verifying');h.data.rows[0].complete=true;
+ await h.tick(3);assert.equal(h.state().index,1);assert.equal(h.state().phase,'opening');
+ await h.removed(20);assert.equal(h.state().index,1);
+});
+test('blocked player probes keep monitoring until reconnection',async()=>{
+ const h=harness(2);await h.start();await h.open();const saved=h.checks[20];delete h.checks[20];
+ for(let i=0;i<5;i++)await h.tick();
+ assert.equal(h.state().phase,'waiting');h.checks[20]=saved;
+ await h.tick();assert.deepEqual(h.closed,[]);await h.tick();assert.deepEqual(h.closed,[20]);
+});
+test('controls disappearing at the end of the same document does not strand the player',async()=>{
+ const h=harness(2);await h.start();await h.open();
+ Object.assign(h.checks[20],{ok:false,signal:'player-not-found'});
+ await h.tick();assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');
+});
+test('watchdog closes only the timed-out learning popup despite a blocked renderer, then checks credit',async()=>{
+ const h=harness(2);await h.start();await h.open();delete h.checks[20];
+ assert.ok(h.alarms.has('lesson-cleanup-watch'));
+ await h.tick(30);await h.watch(29);assert.deepEqual(h.closed,[]);
+ h.restart();await h.watch(1);assert.deepEqual(h.closed,[20]);
+ assert.equal(h.state().phase,'verifying');assert.equal(h.state().index,0);
+ h.data.rows[0].complete=true;await h.tick(3);
+ assert.equal(h.state().index,1);assert.ok(h.tabs[10] && h.tabs[90]);
+});
+for(const mode of ['changed','stop','failed','loading','login','navigation'])test('forced cleanup guard: '+mode,async()=>{
+ const h=harness(2);await h.start();await h.open();h.fail.add(20);await h.tick();
+ h.fail.clear();
+ if(mode==='changed')h.tabs[20].doc='other';
+ if(mode==='navigation')h.tabs[20].pendingUrl='https://example.org';
+ if(mode==='loading')h.tabs[20].status='loading';
+ if(mode==='failed'||mode==='login')Object.assign(h.state(),{phase:'stopped',stopReason:mode==='failed'?'error':'login-required'});
+ if(mode==='stop')await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
+ await h.watch(30);
+ assert.deepEqual(h.closed,['failed','loading'].includes(mode)?[20]:[]);
 });

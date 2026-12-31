@@ -36,5 +36,13 @@ export function coordinator(api) {
       return true;
     } finally { restoring=false; }
   }
-  return {signal,remember,restore};
+  async function allowNext(tabId) {
+    if (!timer || !Number.isInteger(tabId)) return false;
+    try {
+      const reply=await api.runtime.sendMessage(timer,{type:'PLAYER_DIALOG',tabId});
+      const gate=await store.get(['settings','automationOff','verifySession']);
+      return reply?.ok===true && gate.settings?.enabled===true && !gate.automationOff && !gate.verifySession;
+    } catch {return false;}
+  }
+  return {signal,remember,restore,allowNext};
 }
