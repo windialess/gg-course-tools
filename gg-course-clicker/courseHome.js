@@ -71,7 +71,7 @@ export function readHomeFlow(expectedName) {
     [...(document.querySelectorAll?.('[role=dialog], [role=alertdialog], .modal, .layerPopup')||[])]
       .some(el=>el.getClientRects().length && /중복\s*로그인|세션.{0,15}만료/.test(el.textContent));
   if (loggedOut) return {flow:'login'};
-  if (![...extended,'stale','running','checking','stopped','ready','login','survey','exam','quota','done','credit','retry','video','unsupported'].includes(flow)) return null;
+  if (![...extended,'skipped','stale','running','checking','stopped','ready','login','survey','exam','quota','done','credit','retry','video','unsupported'].includes(flow)) return null;
   return {flow,matches,complete,quotaSource:flow==='quota' && ds.ggQuotaSource==='course-completion-count'?'course-completion-count':null,progress:values.size===1?[...values][0]:null,
     run,updated:Number.isFinite(updated)?updated:null,chapter:count(ds.ggChapter),remaining:count(ds.ggRemaining)};
 }

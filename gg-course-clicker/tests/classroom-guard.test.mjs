@@ -264,3 +264,17 @@ test('100% home and survey, 3 residual Hunet windows and a missing row: wait, th
   assert.equal(h.data.state.completedCourses[0].source,'course_home_100');
   assert.equal(h.tabs.find(t=>t.id===3).openerTabId,2);
 });
+
+test('explicit current skip goes to B and leaves A pending instead of counting it done',async()=>{
+ const url='https://edu.gg.go.kr/study/main.do?cmd=S&atlcNo=999&method=popStartNew';
+ const h=await harness('v2-skip',{courses:[row('A'),row('B')],state:{
+   activeCourse:{name:'A',homeId:9,clickedAt:Date.now(),startProgress:0}
+ },extraTabs:[{id:9,url,status:'complete',openerTabId:1}]});
+ const execute=chrome.scripting.executeScript;
+ chrome.scripting.executeScript=async req=>req.target.tabId===9?
+   [{result:req.func.name==='readHomeFlow'?{flow:'skipped',matches:true,progress:0}:'portal_home'}]:execute(req);
+ await h.send({type:'RUN_ONCE'});
+ assert.deepEqual(h.attempts,['B']);
+ assert.equal(h.data.state.retryQueue[0].name,'A');
+ assert.equal(h.data.state.completedCourses.length,0);
+});

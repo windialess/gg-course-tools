@@ -65,7 +65,7 @@ async function refresh() {
     $('mode30').setAttribute('aria-pressed', String(settings.enabled && currentInterval === 0.5));
     $('mode3').setAttribute('aria-pressed', String(settings.enabled && currentInterval === 3));
     $('mode5').setAttribute('aria-pressed', String(settings.enabled && currentInterval === 5));
-    $('stopMonitor').disabled = !settings.enabled;
+    $('stopMonitor').disabled = false;
     $('resumeIncomplete').checked = Boolean(settings.resumeIncomplete);
     $('autoContinue').checked = Boolean(settings.autoContinue);
     updating = false;
@@ -78,7 +78,10 @@ async function refresh() {
     $('nextAutoCheck').textContent = monitoring ? (nextCheckAt ? `${formatTime(nextCheckAt)} 예정` : '예약 확인 중') : '자동 감시 꺼짐';
     updateCountdown();
 
-    $('stage').textContent = label(state.stage);
+    const mode=!monitoring?'종료':runtime.classroomCount?'진행 중':
+      ['UNKNOWN_LIST','RETRY_PENDING','CLICK_UNCONFIRMED'].includes(state.stage)?'복구 중':
+      ['NO_TARGET','LOGIN_REQUIRED','NEED_LIST','DAILY_LIMIT_SKIPPED'].includes(state.stage)?'대기 중':'탐색 중';
+    $('stage').textContent = mode+' · '+label(monitoring?state.stage:'OFF');
     $('detail').textContent = state.detail || '';
     const blockingConditions = [];
     if (!settings.enabled) blockingConditions.push('자동 감시 꺼짐');
@@ -99,6 +102,7 @@ async function refresh() {
       notices.push(`마지막 설문 안내 ${formatTime(at)} · ${accepted ? '확인 버튼 처리' : '확인 실패'}${name ? ` · ${name}` : ''}`);
     }
 
+    if (state.lastSessionNoticeAt) notices.push('중복 로그인 안내 감지 · '+formatTime(state.lastSessionNoticeAt));
     if (state.lastNoticeError) notices.push(`안내 감지 참고: ${state.lastNoticeError.detail}`);
     const retrying = (state.retryQueue || []).filter(x=>x.notBefore > Date.now());
     const tasks=state.requiredTasks||[];
@@ -152,7 +156,7 @@ async function refresh() {
       dailyExclusions: state.dailyExclusions, lastQuotaNoticeAt: state.lastQuotaNoticeAt,
       completedCourses:state.completedCourses, deferredCourses:state.deferredCourses,
       requiredTasks:state.requiredTasks, surveyPending:state.surveyPending, lastSurveyNotice:state.lastSurveyNotice, lastNoticeError:state.lastNoticeError,
-      retryQueue:state.retryQueue, lastRecoveredPause:state.lastRecoveredPause, lastAutomaticError:state.lastAutomaticError,
+      lastSessionNoticeAt:state.lastSessionNoticeAt,retryQueue:state.retryQueue, lastRecoveredPause:state.lastRecoveredPause, lastAutomaticError:state.lastAutomaticError,
       lastAutomaticCheckedAt: state.lastAutomaticCheckedAt,
       lastManualCheckedAt: state.lastManualCheckedAt,
       lastListReloadAt: state.lastListReloadAt,
@@ -191,6 +195,7 @@ async function applySettings({ enabled, intervalMinutes, resumeIncomplete, autoC
       startNow: enabled === true && intervalMinutes !== undefined
     });
     if (!res?.ok) $('error').textContent = res?.error || '설정 저장 실패';
+    if (res?.linked===false) $('error').textContent='타이머 연결을 확인하지 못했습니다. 타이머 상태를 확인하세요.';
     await refresh();
   } catch (error) {
     $('error').textContent = error.message;

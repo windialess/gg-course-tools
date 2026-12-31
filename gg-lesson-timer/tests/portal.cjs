@@ -454,3 +454,18 @@ test('repeated simple local fn handlers work, forms and exams stay untouched',as
    const f=fixture({action});await settle();assert.deepEqual(f.clicked,expected);
  }
 });
+
+test('skip closes only the native child with the original document and never advances',async()=>{
+ const f=fixture(native);await settle();await connect(f);
+ const removed=[];f.background.chrome.tabs.remove=async id=>removed.push(id);
+ const s=f.session.lessonTimer;
+ await f.send({type:'SKIP',fingerprint:s.fingerprint,nonce:'nonce'});
+ assert.deepEqual(removed,[6]);await f.closeChild();await f.poll();
+ assert.deepEqual(f.clicked,[1]);assert.equal(f.doc.panel.dataset.ggFlow,'skipped');
+});
+test('a portal player must be reverified after sleep and idle time is not credited',async()=>{
+ const f=fixture(native);await settle();await connect(f);
+ const s=f.session.lessonTimer,previous=s.dueAt;
+ s.lastBeat=Date.now()-120000;await f.background.checkAlarm();
+ assert.equal(s.phase,'waiting');assert.ok(s.dueAt>=previous+120000);
+});

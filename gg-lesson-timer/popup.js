@@ -16,7 +16,7 @@ async function refresh() {
   }
 }
 document.querySelector('#stop').addEventListener('click',async()=>{
-  if (stopKey) await chrome.runtime.sendMessage({type:'STOP',fingerprint:stopKey});
+  if (stopKey) await chrome.runtime.sendMessage({type:'SKIP',fingerprint:stopKey});
   refresh();
 });
 refresh(); setInterval(refresh,1000);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "차시 이동 타이머 (자동 복구판)",
-  "version": "0.5.0",
+  "name": "차시 이동 타이머 (연속 진행 v2)",
+  "version": "0.6.0",
   "description": "휴넷과 경기도인재개발원 과정 홈에서 차시를 확인하고 지원하는 강의창에 타이머를 연결합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -103,5 +103,11 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "0.5.0-preview"
+  "version_name": "0.6.0-preview",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvoR8m7ZA/QtWX1i2famtHItCQS5m0cZkPr1sMpv10j/Si4OkoPH+8bn9qiQjDYWCzLTIcSKLAsA5SSdgFnQvZOJ5DjPU99DyI9hicoCXIWF2O/WvBU1jHOBnU1Mkep4NpnKEGD3b4tP7ONNH19mjhdEUHsvyModbfZaQmyoHs73QWZCvlbsx/HSduYFpkoVhY6ccSaNFyNLAcAQwZsMgCNFsnRmlaCLscRJYIkDsAqppoVvxZio1Lr1xn06eBnVnleZ0C83mvXOKNFTMZ4ArwCcmkHIXs4NvCxA1LkhdszDuwPEAgQrgxiSR3pw83P9Cs+2sTsrUBn6TyHkfZw3lGwIDAQAB",
+  "externally_connectable": {
+    "ids": [
+      "dplebacahapdghfkdigmelkmpdacaanm"
+    ]
+  }
 }

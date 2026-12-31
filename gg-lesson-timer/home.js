@@ -12,14 +12,14 @@
     h2{margin:0 0 8px;font-size:18px} #summary{color:#15549e;font-weight:600}
     #fold{float:right;padding:2px 7px;font-size:12px;background:white;color:#344663}
     section.folded{width:auto;padding:10px} .folded h2{display:inline;margin-right:12px;font-size:14px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.5.0 자동 복구판</small></h2>
+    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.6.0 연속 진행</small></h2>
     <div id="body"><p id="summary"></p><p class="small"><strong>자동 시작 켜짐</strong> · 실행 방법을 확인한 차시만 시작합니다.</p>
     <p id="status" role="status"></p>
     <details id="manual-start" hidden><summary>고급 설정 · 직접 시작</summary>
       <label for="lesson">수동으로 시작할 차시</label><select id="lesson"></select>
       <button type="button" id="start" disabled>수동 시작</button>
     </details>
-    <button type="button" id="stop" hidden disabled>중지</button>
+    <button type="button" id="stop" hidden disabled>현재 작업 중지</button>
     <button id="diagnostics" class="secondary">진단 파일 저장 (JSON)</button><p class="small" id="diag-status" role="status"></p>
     <p class="small">실행 중에는 과정 홈과 강의창을 열어 두세요.</p></div></section>`;
   document.documentElement.append(host);
@@ -40,6 +40,7 @@
   const diagButton = shadow.querySelector('#diagnostics');
   const diagStatus = shadow.querySelector('#diag-status');
   let state = null;
+  let masterOff=false;
   let localError = '';
   let connectionError = '확장 프로그램에 연결 중입니다…';
   let connected = false;
@@ -60,7 +61,7 @@
     try {
       const reply=await chrome.runtime.sendMessage({type:'RECOVER_HOME',nonce,
         fingerprint:data.fingerprint,reason:recoveryReason});
-      if (!reply?.ok || recoveryCancelled || starting || LessonCore.active(state) || notice() || dailyBlocked) return;
+      if (!reply?.ok || masterOff || recoveryCancelled || starting || LessonCore.active(state) || notice() || dailyBlocked) return;
       const fresh=snapshot();
       if (fresh.fingerprint===data.fingerprint &&
           fresh.rows.find(r=>!r.complete)?.number===reply.number) location.reload();
@@ -102,6 +103,12 @@
   }
   function render(current) {
     try {
+      if (masterOff) {
+        recoveryAt=0;autoStartAttempted=true;parked='skipped';
+        stop.hidden=manualStart.hidden=true;start.disabled=stop.disabled=true;
+        summary.textContent='전체 자동화 종료'; status.textContent='클리커에서 감시 주기를 선택하면 다시 탐색합니다.';
+        publish('skipped');return;
+      }
       const data = current || snapshot();
       summary.textContent = provider + ' 과정 홈 · ' + data.rows.length + '개 차시 확인';
       const firstPending = data.rows.find(row => !row.complete);
@@ -121,6 +128,9 @@
       const gate=notice();
       let flow='ready';
       if (gate==='login') flow='login';
+      else if (sameCourse && ['skipped','global-stop'].includes(state.stopReason)) {
+        recoveryCancelled=true;recoveryAt=0;parked='skipped';flow='skipped';
+      }
       else if (sameCourse && state.stopReason==='user') flow='stopped';
       else if (sameCourse && state.stopReason==='cleanup-blocked') flow='cleanup_blocked';
       else if (running && sameCourse && ['finishing','cleaning','verifying'].includes(state.phase)) flow=state.phase;
@@ -128,7 +138,7 @@
       else if (running && sameCourse || starting) flow='running';
       else if (dailyBlocked || gate==='quota') flow='quota';
       else if (gate==='survey' || gate==='exam') flow=gate;
-      else if (sameCourse && state.stopReason==='login-required') flow='login';
+      else if (sameCourse && state.stopReason==='login-required') flow='retry';
       else if (gate) flow='notice';
       else if (sameCourse && state.phase==='done' || !firstPending) flow='done';
       else if (sameCourse && state.stopReason==='check-completion') flow='credit';
@@ -149,7 +159,7 @@
           firstPending && recoverable.includes(parked) && flow===parked && !starting) {
         if (!recoveryAt) { recoveryAt=Date.now()+15000; recoveryReason=flow; }
       } else if (!recoverySent) recoveryAt=0;
-      publish(recoveryAt ? 'checking' : recoveryCancelled && !running ? 'stopped' : (flow==='unsupported' || flow==='notice') && !parked ? 'checking' : flow,sameCourse?state:null);
+      publish(recoveryAt ? 'checking' : recoveryCancelled && !running ? 'skipped' : (flow==='unsupported' || flow==='notice') && !parked ? 'checking' : flow,sameCourse?state:null);
       const canStartManually = !gate && connected && (autoStartAttempted || firstPending?.manualOnly) && !dailyBlocked && !running && !starting && available.length > 0;
       manualStart.hidden = !canStartManually;
       start.disabled = !canStartManually;
@@ -174,7 +184,7 @@
         else detail = autoStartAttempted ? '이어가려면 차시를 선택하고 수동 시작을 누르세요.' : '자동 시작을 준비하고 있습니다…';
       }
       if (recoveryAt) detail='자동 복구 중 · '+Math.max(0,Math.ceil((recoveryAt-Date.now())/1000))+'초 후 과정 홈과 진도를 다시 확인합니다.';
-      else if (recoveryCancelled && !running) detail='자동 복구를 중지했습니다.';
+      else if (recoveryCancelled && !running) detail='현재 작업 중지 · 감시 중이면 다른 강좌를 확인합니다.';
       else if (recoverySent && !running && !gate && recoverable.includes(flow)) detail='재확인 대기 · 자동 감시가 켜져 있으면 다른 강좌도 확인합니다.';
       if (status.textContent !== detail) status.textContent = detail;
     } catch (e) {
@@ -235,7 +245,7 @@
       if (dailyQuotaNotice) {
         respond({ok:false, reason:'daily-limit', error:'오늘의 일일 학습 한도 안내를 확인했습니다.'}); return;
       }
-      if (m.nonce !== nonce || m.fingerprint !== data.fingerprint) throw Error('과정 홈이 바뀌었습니다.');
+      if (masterOff || m.nonce !== nonce || m.fingerprint !== data.fingerprint) throw Error('과정 홈이 바뀌었습니다.');
       if (m.limitByCount && data.dailyLimit && data.completedToday >= data.dailyLimit) {
         respond({ok:false,reason:'daily-count'});
         return;
@@ -309,14 +319,15 @@
   });
   stop.addEventListener('click', async event => {
     if (!event.isTrusted || stop.disabled) return;
-    recoveryCancelled=true; recoveryAt=0;
+    recoveryCancelled=true; recoveryAt=0; parked='skipped';autoStartAttempted=true;
     if (!LessonCore.active(state)) {render();return;}
     autoStartAttempted = true;
-    try {const reply = await chrome.runtime.sendMessage({type:'STOP',fingerprint:state?.fingerprint}); state=reply.state; localError='';}
+    try {const reply = await chrome.runtime.sendMessage({type:'SKIP',nonce,fingerprint:state?.fingerprint}); state=reply.state; localError='';}
     catch {localError='확장 프로그램을 꺼서 중지해 주세요.';}
     render();
   });
   chrome.storage.onChanged.addListener((changes, area) => {
+    if(area==='local' && changes.masterOff) {masterOff=!!changes.masterOff.newValue;render();}
     if(area==='session' && changes.lessonTimer && connected) {state=changes.lessonTimer.newValue;render();}
   });
   // One bounded request at a time: a sleeping worker may wake successfully on
@@ -335,6 +346,8 @@
       const data = autoStartAttempted ? requested : snapshot();
       if (data.fingerprint !== requested.fingerprint) return;
       state = reply.state;
+      masterOff=!!reply.masterOff;
+      if (masterOff) return;
       if (dailyBlocked && !reply.dailyBlocked && parked==='quota') parked='credit';
       dailyBlocked = !!reply.dailyBlocked;
       dailyBlockSource = reply.dailyBlockSource;
@@ -347,7 +360,7 @@
       if (checkingCredit && state.fingerprint===data.fingerprint)
         await chrome.runtime.sendMessage({type:'RECHECK_CREDIT',nonce});
       if (LessonCore.active(state)) autoStartAttempted=true;
-      if (!autoStartAttempted && !parked && !LessonCore.active(state)) {
+      if (!masterOff && !recoveryCancelled && !autoStartAttempted && !parked && !LessonCore.active(state)) {
         const gate=notice(!dailyBlocked && state?.stopReason!=='user');
         if (gate) return;
         render(data);

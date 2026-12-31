@@ -1,3 +1,4 @@
+import { coordinator } from './coordinator.js';
 import { isClassroomUrl, isListUrl, isCourseHomeUrl, isLearningLauncherUrl, isTrackedClassroom, postLessonKind, pendingLearningTabs, describeLearningTabs } from './matcher.js';
 import { mustWait, observeHandoff, waitMessage } from './handoff.js';
 import { labels, released, queueRetry, holdTask, reconcileHolds } from './holds.js';
@@ -6,9 +7,10 @@ import { inspectListDocument } from './listPage.js';
 import { detectTabEffect } from './popupEffect.js';
 import { readPopupPolicy, syncPopupPolicy } from './sitePolicy.js';
 import { eligibleCourses, koreaDate, courseTitleMatches } from './coursePolicy.js';
-import { createQuotaWatcher } from './quotaWatch.js';
+import { createQuotaWatcher, isSessionSurvey } from './quotaWatch.js';
 
 const ALARM_NAME = 'gg-classroom-monitor';
+const HEALTH_ALARM='gg-monitor-health';
 const COMPLETION_ALARM = 'gg-classroom-completion-check';
 const LEGACY_ALARM_NAME = 'gg-check-every-ten-minutes';
 const LAUNCH_GRACE_MS = 30 * 1000;
@@ -52,7 +54,35 @@ let scanningState = null;
 const now = () => Date.now();
 const redact = (err) => String(err?.message || err || '알 수 없는 오류').replace(/https?:\/\/\S+/g, '[URL 생략]').slice(0, 180);
 const quotaClosing = new Set();
-const quotaWatcher = createQuotaWatcher({ onLimit: handleDailyLimit, onSurvey: handleSurveyNotice, onError: quotaError });
+const control=coordinator(chrome);
+let sessionEpoch=0;
+let stopEpoch=0;
+async function followUp() {
+  const {settings}=await getData();
+  if (settings.enabled && !await chrome.alarms.get(COMPLETION_ALARM))
+    await chrome.alarms.create(COMPLETION_ALARM,{delayInMinutes:0.5});
+}
+async function watchSurvey(tab) {
+  if (!isSessionSurvey(tab.pendingUrl||tab.url) || !Number.isInteger(tab.openerTabId)) return;
+  try {
+    const parent=await chrome.tabs.get(tab.openerTabId);
+    if (isCourseHomeUrl(parent.url) || isLearningLauncherUrl(parent.url))
+      await quotaWatcher.watch(tab,{kind:'survey_form',parent:parent.id});
+  } catch { /* Opener may already have closed. */ }
+}
+async function sessionNotice({tabId,binding,accept}) {
+  const {settings,state}=await getData();
+  if (!settings.enabled) return;
+  const tab=await chrome.tabs.get(tabId);
+  if (tab.openerTabId!==binding.parent || !isSessionSurvey(tab.pendingUrl||tab.url)) return;
+  sessionEpoch++;
+  const current=scanningState||state;
+  current.lastSessionNoticeAt=now();
+  await chrome.storage.local.set({verifySession:true});
+  await setStatus(current,'LOGIN_REQUIRED','설문창에 중복 로그인 안내가 표시되어 학습목록에서 로그인 상태를 다시 확인합니다.');
+  try { await accept(); } finally { await followUp(); }
+}
+const quotaWatcher = createQuotaWatcher({ onSession:sessionNotice, onLimit: handleDailyLimit, onSurvey: handleSurveyNotice, onError: quotaError });
 const SURVEY_HOME = {kind:'course_home'};
 
 async function quotaError(error) {
@@ -97,6 +127,7 @@ async function watchOpenCourses(settings, state, tabs) {
   const active = state.activeCourse;
   for (const tab of tabs) {
     const url = tab.pendingUrl || tab.url;
+    if (postLessonKind(url)==='survey_form') { await watchSurvey(tab); continue; }
     if (isCourseHomeUrl(url)) {
       if (settings.autoContinue) await quotaWatcher.watch(tab, SURVEY_HOME);
       continue;
@@ -235,7 +266,12 @@ async function syncAlarm() {
   // Remove the previous 10-minute alarm after an in-place v0.2 upgrade.
   await chrome.alarms.clear(LEGACY_ALARM_NAME);
   const existing = await chrome.alarms.get(ALARM_NAME);
-  if (!settings.enabled || !settings.autoContinue) await chrome.alarms.clear(COMPLETION_ALARM);
+  if (chrome.runtime.id) {
+    if (!settings.enabled) await chrome.alarms.clear(HEALTH_ALARM);
+    else if (!await chrome.alarms.get(HEALTH_ALARM))
+      await chrome.alarms.create(HEALTH_ALARM,{periodInMinutes:5});
+  }
+  if (!settings.enabled) await chrome.alarms.clear(COMPLETION_ALARM);
   if (!settings.enabled) {
     if (existing) await chrome.alarms.clear(ALARM_NAME);
     await syncPopupPolicy(settings);
@@ -256,7 +292,7 @@ async function syncAlarm() {
 }
 
 function deferAttempt(state, name, settings, reason) {
-  const delay = reason==='목록 버튼 확인 실패' ? Math.max(180000, validInterval(settings.intervalMinutes)*120000) : 60000;
+  const delay = reason==='목록 버튼 확인 실패' ? Math.min(900000,Math.max(180000, validInterval(settings.intervalMinutes)*120000)) : 60000;
   queueRetry(state,name,'retry',reason,now(),delay);
 }
 
@@ -443,10 +479,11 @@ async function waitForTabEffect(before, listTabId) {
 async function scan({ restart = false, preview = false, manualOnce = false, retryFailed = false, completionCheck = false } = {}) {
   if (busy) return { ok: false, detail: '이미 검사 중입니다.' };
   busy = true;
+  const epoch=sessionEpoch, generation=stopEpoch;
   let clickAttempted = false;
   try {
     const { settings, state } = await getData();
-    if (completionCheck && (!settings.enabled || !settings.autoContinue)) return {ok:false};
+    if (completionCheck && !settings.enabled) return {ok:false};
     scanningState = state;
     if (state.paused) {
       state.lastRecoveredPause = {at:now(),detail:state.detail || '이전 정지 기록'};
@@ -461,6 +498,11 @@ async function scan({ restart = false, preview = false, manualOnce = false, retr
 
     // 1. 창 존재 여부만 조회합니다. 휴넷 창이나 첫 번째 팝업은 조작하지 않습니다.
     const beforeReload = await tabSnapshot(state,settings.autoContinue);
+    if (!preview && !beforeReload.lists.length && await control.restore(isListUrl)) {
+      await setStatus(state,'NEED_LIST','닫힌 학습목록을 복원했습니다. 목록을 다시 확인합니다.');
+      await followUp();
+      return {ok:true};
+    }
     if ([...beforeReload.flows.values()].some(v=>v.flow==='login')) {
       await setStatus(state,'LOGIN_REQUIRED','로그인을 확인해 주세요. 다음 검사까지 추가 실행을 중단합니다.');
       return {ok:false};
@@ -488,6 +530,7 @@ async function scan({ restart = false, preview = false, manualOnce = false, retr
     for (let attempt = 0; attempt <= 8; attempt++) {
       result = await withDeadline(injectList(listTabId, 'preview'), 5000, '학습목록 읽기 응답 시간 초과');
       if (result?.loginRequired) {
+        if(settings.enabled) await chrome.storage.local.set({verifySession:true});
         await setStatus(state,'LOGIN_REQUIRED','학습목록에서 다시 로그인해 주세요. 다음 주기에 상태를 확인합니다.');
         return {ok:false};
       }
@@ -497,9 +540,13 @@ async function scan({ restart = false, preview = false, manualOnce = false, retr
 
     // 3. 새로고침 도중 강의실이 열렸을 수도 있으므로 다시 확인합니다.
     const afterReload = await tabSnapshot(state,settings.autoContinue);
+    if (generation!==stopEpoch || sessionEpoch!==epoch) return {ok:false};
     if (result?.ok && result.matchedRows > 0) {
       state.lastCourses=result.courses;
       reconcileHolds(state,result.courses);
+      if (settings.enabled && !preview) await control.remember(beforeReload.lists[0]);
+      if (sessionEpoch===epoch && (await chrome.storage.local.get(['verifySession'])).verifySession)
+        await chrome.storage.local.set({verifySession:false});
     }
     if (afterReload.classrooms.length > 0) await watchOpenCourses(settings, state, afterReload.all);
     // Read completion evidence even during cleanup. Never release tracking or
@@ -527,6 +574,12 @@ async function scan({ restart = false, preview = false, manualOnce = false, retr
     }
 
     if (settings.autoContinue) parkCurrent(state,afterReload,result.courses);
+    // A skipped course must yield even if the launch no longer has a row
+    // binding. Never use a guess to grant completion.
+    if (state.activeCourse && afterReload.flows.get(state.activeCourse.homeId)?.flow==='skipped') {
+      queueRetry(state,state.activeCourse.name,'skipped',labels.skipped,now());
+      state.activeCourse=null;
+    }
     if (state.activeCourse) {
       const active = result.courses.filter(c => c.name === state.activeCourse.name);
       const progressAtHome = settings.autoContinue ? await homeProgress(state.activeCourse, afterReload.all) : null;
@@ -586,10 +639,13 @@ async function scan({ restart = false, preview = false, manualOnce = false, retr
       const detail = unknownCategory ? '구분을 확인할 수 없는 강좌가 있어 자동 실행을 보류합니다. 학습목록의 구분 열을 확인해 주세요.' : !settings.resumeIncomplete && partialCount > 0
         ? `중간 진도 강좌 ${partialCount}개가 있지만 이어하기가 꺼져 있습니다. ‘0~99% 강좌 자동 선택 + 일일 한도 건너뛰기’를 켜주세요.`
         : '현재 실행 가능한 후보가 없어 다음 검사에서 다시 확인합니다. 실패 강좌는 잠시 뒤 자동 재시도합니다.';
+      const micro=result.courses.filter(c=>c.isMicrolearning).length;
+      const quota=result.courses.filter(c=>state.dailyExclusions.some(t=>t.name===c.name && t.date===koreaDate())).length;
+      const reasons=[micro && '마이크로러닝 '+micro+'개',quota && '오늘 한도 '+quota+'개',state.requiredTasks.length && '필수 절차 '+state.requiredTasks.length+'개'].filter(Boolean).join(' · ');
       const waiting=state.retryQueue.filter(x=>x.notBefore>now() && result.courses.some(c=>c.name===x.name));
       const waitUntil=waiting.length && Math.min(...waiting.map(x=>x.notBefore));
       await setStatus(state, 'NO_TARGET', waitUntil ?
-        '재시도 대기 '+waiting.length+'개 · '+new Date(waitUntil).toLocaleTimeString('ko-KR')+' 이후 감시 주기에 다시 확인합니다.' : detail);
+        '재시도 대기 '+waiting.length+'개 · '+new Date(waitUntil).toLocaleTimeString('ko-KR')+' 이후 감시 주기에 다시 확인합니다.' : reasons ? '감시 유지 · '+reasons : detail);
       return {ok:true};
     }
     // Give a different course a turn after a repeated failure, even if the
@@ -629,6 +685,12 @@ async function scan({ restart = false, preview = false, manualOnce = false, retr
       state.lastClickDiagnostic = {at:now(),result:'학습창 감지로 클릭 전달 취소',control:null};
       await blockOnLearningWindows(state, [finalCheck], '클릭 전달 직전 학습창 발견: 다음 강좌 실행 취소');
       return {ok:true};
+    }
+    const gate=await chrome.storage.local.get(['settings','verifySession','automationOff']);
+    if (generation!==stopEpoch || !gate.settings?.enabled || gate.automationOff || gate.verifySession || epoch!==sessionEpoch) {
+      state.activeCourse=previousActive;
+      await setStatus(state,gate.settings?.enabled?'RETRY_PENDING':'OFF','실행 조건 변경으로 이번 클릭을 취소했습니다.');
+      return {ok:false};
     }
     const beforeClickTabs = finalCheck.all;
     clickAttempted = true;
@@ -704,7 +766,12 @@ async function observeClassroom(tabId, url) {
 }
 async function observeSiteTab(tabId,url) {
   if (isClassroomUrl(url)) return observeClassroom(tabId,url);
-  if (postLessonKind(url)) return observeClassroomDeparture(tabId);
+  if (postLessonKind(url)) {
+    if (postLessonKind(url)==='survey_form') {
+      try { await watchSurvey(await chrome.tabs.get(tabId)); } catch {}
+    }
+    return observeClassroomDeparture(tabId);
+  }
   if (!isCourseHomeUrl(url)) return;
   const { settings } = await getData();
   if (!settings.enabled || !settings.autoContinue) return;
@@ -732,9 +799,23 @@ chrome.tabs.onUpdated.addListener((tabId, changed, tab) => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   void observeClassroomDeparture(tabId);
+  void chrome.storage.local.get(['listAnchor','state']).then(({listAnchor,state})=>{
+    if (listAnchor?.id===tabId || state?.activeCourse?.homeId===tabId) return followUp();
+  }).catch(()=>{});
 });
 
+// Check the monitor schedule, not the age of a lesson. A long class is healthy.
+async function healthCheck() {
+  const {settings,state}=await getData();
+  if (!settings.enabled) return chrome.alarms.clear(HEALTH_ALARM);
+  const alarm=await chrome.alarms.get(ALARM_NAME);
+  if (!alarm || alarm.periodInMinutes!==settings.intervalMinutes) await syncAlarm();
+  const last=state.lastAutomaticCheckedAt||state.checkedAt||0;
+  if (!busy && (!alarm || now()-last>settings.intervalMinutes*60000+60000))
+    return scan();
+}
 chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name===HEALTH_ALARM) return healthCheck();
   if (alarm.name === ALARM_NAME) return scan();
   if (alarm.name === COMPLETION_ALARM) {
     if (busy) return chrome.alarms.create(COMPLETION_ALARM, {delayInMinutes:0.5});
@@ -752,6 +833,7 @@ async function resumeOnce() {
     const {settings}=await getData();
     if (!settings.enabled) return session.set({monitorReady:true});
     const lists=(await chrome.tabs.query({})).filter(t=>isListUrl(t.pendingUrl||t.url));
+    if (!lists.length && await control.restore(isListUrl)) return followUp();
     if (lists.length!==1 || lists[0].status!=='complete' || lists[0].discarded) return;
     await session.set({monitorReady:true});
     await scan({restart:true});
@@ -805,10 +887,19 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       const starting = next.enabled && !settings.enabled;
       const changingInterval = next.enabled && settings.intervalMinutes !== next.intervalMinutes;
       const startNow = message.startNow === true && (starting || changingInterval);
+      if (message.enabled===false) {
+        ++stopEpoch;
+        await chrome.storage.local.set({settings:next,automationOff:true});
+        const linked=await control.signal(false);
+        await syncAlarm();
+        await setStatus(state,'OFF',linked?'전체 자동화를 종료했습니다.':'클리커 종료 · 타이머 연결을 확인하지 못했습니다.');
+        return {ok:true,linked};
+      }
       // Apply before saving: denied permissions must not appear as working mode.
       await syncPopupPolicy(next);
       if (!next.enabled || starting) await chrome.storage.session?.set({monitorReady:true});
-      await chrome.storage.local.set({ settings: next });
+      await chrome.storage.local.set({settings:next,...(next.enabled?{automationOff:false}:{})});
+      if (next.enabled && message.enabled===true) await control.signal(true);
       if (starting || changingInterval) {
         const interval = intervalLabel(next.intervalMinutes);
         const detail = startNow ? `첫 검사를 시작합니다. 이후 ${interval} 간격으로 확인합니다.` : `자동 감시를 ${interval} 간격으로 예약했습니다.`;
@@ -846,7 +937,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
 async function initialize() {
   try {
     const {settings,state,migratedPreview} = await getData();
-    await chrome.storage.local.set({ settings });
+    if (migratedPreview || !(await chrome.storage.local.get(['settings'])).settings?.resumePolicyVersion) await chrome.storage.local.set({ settings });
     if (state.paused) {
       state.lastRecoveredPause = {at:now(),detail:state.detail || '이전 정지 기록'};
       if (state.activeCourse && !state.activeCourse.seenClassroom) state.activeCourse.launchUnconfirmed = true;

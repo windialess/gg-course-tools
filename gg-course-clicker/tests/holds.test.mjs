@@ -34,7 +34,7 @@ test('a stuck course backs off independently, and progress resets its streak',()
   const state={retryQueue:[],activeCourse:{name:'A',clickedAt:5},handoff:{attempt:5,progress:50,chapter:3}};
   for(let i=0;i<5;i++)queueRetry(state,'A','credit','진도 반영',100);
   assert.equal(state.retryQueue.length,1);
-  assert.equal(state.retryQueue[0].notBefore,100+1800000);
+  assert.equal(state.retryQueue[0].notBefore,100+900000);
   state.handoff.progress=55;
   queueRetry(state,'A','credit','진도 반영',200);
   assert.equal(state.retryQueue[0].attempts,1);

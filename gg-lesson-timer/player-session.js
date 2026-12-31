@@ -31,8 +31,8 @@
     }
     return true;
   }
-  function matches(s,p,tab) {
-    if (!p.owned || !p.elapsed || p.closed || p.tab===s.homeTab || tab?.id!==p.tab ||
+  function matches(s,p,tab,release=false) {
+    if (!p.owned || (!p.elapsed && !release) || p.closed || p.tab===s.homeTab || tab?.id!==p.tab ||
         tab.pendingUrl || (tab.openerTabId??null)!==p.opener || tab.status==='loading') return false;
     const info=LessonCore.playerInfo(tab.url);
     return info?.course===p.course && info?.chapter===p.chapter;
@@ -43,11 +43,11 @@
     return {ended:check.ended===true,paused:check.paused===true,
       currentSeconds:seconds(check.currentTime),durationSeconds:seconds(check.duration)};
   }
-  async function close(s, p, api) {
+  async function close(s, p, api, release=false) {
     if (!p.owned || p.attempts>=4 || p.nextAt>Date.now()) return;
     try {
       const tab=await api.get(p.tab);
-      if (!matches(s,p,tab)) {
+      if (!matches(s,p,tab,release)) {
         p.owned=false;
         p.reason='changed-tab';
       } else {
@@ -55,7 +55,7 @@
         if (check?.signal==='login') return 'login';
         if (!check?.ok || !check.documentToken) throw Error('no-response');
         if (check.documentToken!==p.token || check.launchTag!==p.tag ||
-            !matches(s,p,await api.get(p.tab))) {
+            !matches(s,p,await api.get(p.tab),release)) {
           p.owned=false;
           p.reason='changed-document';
         } else {

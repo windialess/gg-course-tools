@@ -1,5 +1,13 @@
-import { isClassroomUrl, isCourseHomeUrl } from './matcher.js';
+import { postLessonKind, isClassroomUrl, isCourseHomeUrl } from './matcher.js';
 import { isQuotaNotice } from './coursePolicy.js';
+
+export function isSessionSurvey(raw) {
+  try {
+    const u=new URL(raw);
+    return u.origin==='https://edu.gg.go.kr' && u.pathname==='/front/survey/SurveyAction.do' &&
+      u.searchParams.getAll('method').length===1 && u.searchParams.get('method')==='applyFrame';
+  } catch {return false;}
+}
 
 function isSurveyAlert({url, message}) {
   if (!/^설문을제출해주세요[.!。]?$/u.test(String(message ?? '').replace(/\s+/gu, ''))) return false;
@@ -11,14 +19,14 @@ function isSurveyAlert({url, message}) {
 
 // No Runtime/DOM/Network commands. Page events reveal native alert text.
 // Only the caller may approve accepting and closing a bound quota tab.
-export function createQuotaWatcher({ onLimit, onSurvey, onError }) {
+export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError }) {
   const watched = new Map();
   const pending = new Set();
   const handling = new Set();
   let enabled = false;
 
   async function watch(tab, binding) {
-    if (!enabled || !binding || !(isClassroomUrl(tab.pendingUrl || tab.url) || isCourseHomeUrl(tab.pendingUrl || tab.url)) || pending.has(tab.id)) return;
+    if (!enabled || !binding || !((binding.kind==='survey_form' && postLessonKind(tab.pendingUrl||tab.url)==='survey_form') || isClassroomUrl(tab.pendingUrl || tab.url) || isCourseHomeUrl(tab.pendingUrl || tab.url)) || pending.has(tab.id)) return;
     if (watched.has(tab.id)) {
       const previous = watched.get(tab.id);
       if (previous.kind !== binding.kind || previous.name !== binding.name || previous.clickedAt !== binding.clickedAt) {
@@ -65,11 +73,14 @@ export function createQuotaWatcher({ onLimit, onSurvey, onError }) {
     const binding = watched.get(source.tabId);
     const quota = binding.kind !== 'course_home' && isClassroomUrl(params.url) && isQuotaNotice(params.message);
     const survey = binding.kind === 'course_home' && isSurveyAlert(params);
-    if (!quota && !(survey && onSurvey)) return;
+    const session=binding.kind==='survey_form' && onSession &&
+      isSessionSurvey(params.url) &&
+      /^현재아이디로중복로그인이존재하여이전사용자가강제로그아웃되었습니다[.!。]?$/.test(String(params.message).replace(/\s+/g,''));
+    if (!session && !quota && !(survey && onSurvey)) return;
     handling.add(source.tabId);
     void (async () => {
       try {
-        await (quota ? onLimit : onSurvey)({ tabId: source.tabId, binding, accept: async () => {
+        await (session ? onSession : quota ? onLimit : onSurvey)({ tabId: source.tabId, binding, accept: async () => {
           if (!enabled || watched.get(source.tabId) !== binding) throw new Error('안내 감지가 중지되었습니다.');
           await chrome.debugger.sendCommand({ tabId: source.tabId }, 'Page.handleJavaScriptDialog', { accept: true });
         } });
@@ -80,7 +91,7 @@ export function createQuotaWatcher({ onLimit, onSurvey, onError }) {
   chrome.debugger?.onDetach.addListener((source, reason) => {
     const owned = watched.delete(source.tabId);
     if (owned && enabled && reason !== 'target_closed' && !handling.has(source.tabId)) {
-      void onError(new Error('한도 안내 감지 연결이 해제됐습니다. 감시를 중지한 후 다시 켜주세요.'));
+      void onError(new Error('한도 안내 감지 연결이 해제됐습니다. 다음 검사에서 다시 연결합니다.'));
     }
   });
   return { configure, watch };

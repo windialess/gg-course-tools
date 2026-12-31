@@ -232,7 +232,7 @@ async function fail(error) {
 }
 async function pauseForLogin(state) {
   await record('login-required',{chapterNumber:state.queue[state.index].number,reason:'login-required'});
-  await finish(state,'로그인 안내를 확인해 주세요. 정리한 뒤 과정 홈에서 수동 시작을 누르세요.','stopped',false,'login-required');
+  await finish(state,'로그인 상태를 다시 확인한 뒤 감시를 이어갑니다.','stopped',false,'login-required');
 }
 function auxiliaryTab(tab) {
   try {
@@ -274,6 +274,9 @@ function nativePlayer(state,tab) {
 }
 
 async function openCurrent(state) {
+  await switchReady;
+  if (await sessionPending()) return pauseForLogin(state);
+  if (masterOff) return finish(state,'전체 자동화를 종료했습니다.','stopped',false,'global-stop');
   const row=state.queue[state.index];
   const transitioning=state.index>0;
   state.creditUntil=null;
@@ -302,6 +305,7 @@ async function openCurrent(state) {
   await chrome.alarms.create(DEADLINE,{when:state.dueAt});
   let reply;
   try {
+    if (masterOff) return finish(state,'전체 자동화를 종료했습니다.','stopped',false,'global-stop');
     reply=await messageTab(state.homeTab,{type:'OPEN_LESSON',launchTag:state.launchTag,limitByCount:!!state.run?.sequential,nonce:state.nonce,fingerprint:state.fingerprint,row});
   } catch {
     await record('open-no-ack',{reason:'home-reloading'});
@@ -432,6 +436,8 @@ async function recoverOpeningPlayer(state) {
   } catch {await record('player-check-unavailable',{reason:'content-script-missing'});}
 }
 async function checkAlarm() {
+  await switchReady;
+  if (masterOff) return;
   const state=await read();if (!LessonCore.active(state)) return;
   if (HunetSequence.active(state)) return HunetSequence.resume(state);
   if (Settlement.active(state)) return Settlement.resume(state);
@@ -579,6 +585,8 @@ async function homeContext(sender) {
   return {tabId:home.id,summary:'과정 홈 연결 대기',detail:'사이트 접근 권한을 확인하고 과정 홈을 새로고침해 주세요.'};
 }
 async function popupStatus(sender) {
+  await switchReady;
+  if (masterOff) return {detail:'전체 자동화 종료 · 클리커에서 감시 주기를 선택하면 재개합니다.'};
   const home=await homeContext(sender);
   const state=await read();
   const running=LessonCore.active(state);
@@ -699,7 +707,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     popupStatus(sender).then(respond,()=>respond({detail:'과정 홈 연결을 확인해 주세요.'}));
     return true;
   }
-  if (!['RECOVER_HOME','RECHECK_CREDIT','PORTAL_PLAYER_LOADED','START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;
+  if (!['SKIP','RECOVER_HOME','RECHECK_CREDIT','PORTAL_PLAYER_LOADED','START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;
   if (message.type==='TEST_NOTIFICATION') {notifyEnd(null,true).then(respond);return true;}
   if (message.type==='STATUS') {
     read().then(async state=>{
@@ -712,7 +720,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       // A stop belongs to the current home document. Reloads scan fresh progress.
       const previousStop=state?.phase==='stopped' && message.nonce && message.nonce!==state.nonce;
       const visible=relevant && !previousStop ? state : null;
-      respond({ok:true,state:visible,dailyBlocked:!!block,dailyBlockSource:block?.signal||null});
+      await switchReady;
+      respond({ok:true,masterOff,state:visible,dailyBlocked:!!block,dailyBlockSource:block?.signal||null});
     }).catch(error=>respond({ok:false,error:error.message}));
     return true;
   }
@@ -721,7 +730,21 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     return true;
   }
   enqueue(async()=>{
-    if (message.type==='RECOVER_HOME') return reserveHomeRecovery(message,sender);
+    await switchReady;
+    if (masterOff && ['START','RECOVER_HOME','RECHECK_CREDIT'].includes(message.type))
+      return {ok:false,error:'전체 자동화가 종료되어 있습니다.'};
+    if (message.type==='SKIP') {
+      const current=await read();
+      if (LessonCore.active(current) && current.fingerprint===message.fingerprint &&
+          (!sender.tab || sameHome(current,sender.tab) && sender.frameId===0) &&
+          (!message.nonce || message.nonce===current.nonce))
+        await releaseCurrent(current,'skipped');
+      return {ok:true,state:await read()};
+    }
+    if (message.type==='RECOVER_HOME') {
+      if (await sessionPending() || masterOff) return {ok:false};
+      return reserveHomeRecovery(message,sender);
+    }
     if (message.type==='RECHECK_CREDIT') {
       const state=await read();
       if (sender.frameId!==0 || !sameHome(state,sender.tab)) return {ok:true};
@@ -862,6 +885,7 @@ async function afterNativeClose(state) {
 }
 chrome.tabs.onRemoved.addListener(tabId=>enqueue(async()=>{
   const s=await read();
+  if (LessonCore.active(s) && s.homeTab===tabId) return releaseCurrent(s,'home-closed');
   if (s?.run) {
     const entry=PlayerSession.pending(s.run).find(p=>p.tab===tabId);
     if (entry) {
@@ -893,3 +917,67 @@ chrome.runtime.onStartup.addListener(()=>enqueue(async()=>{
   const s=await read();
   if (LessonCore.active(s)) await checkAlarm();
 }).catch(fail));
+
+// A persistent master switch is shared only with the paired clicker.
+// Standalone installations retain their own last explicit switch.
+var switchVersion=0, masterOff=false;
+const peer=chrome.runtime.getManifest?.().externally_connectable?.ids?.[0];
+async function sessionPending() {
+  if (!peer || !chrome.runtime.onMessageExternal) return false;
+  const version=switchVersion;
+  try {
+    const result=await chrome.runtime.sendMessage(peer,{type:'MONITOR_STATE'});
+    if (version===switchVersion && typeof result?.off==='boolean') masterOff=result.off;
+    return result?.verify===true;
+  } catch { return false; }
+}
+async function syncMaster() {
+  const version=switchVersion;
+  if (!peer || !chrome.runtime.onMessageExternal) return;
+  let off=(await chrome.storage.local.get(['masterOff'])).masterOff===true;
+  try {
+    const result=await chrome.runtime.sendMessage(peer,{type:'MONITOR_STATE'});
+    if (typeof result?.off==='boolean') off=result.off;
+  } catch { /* Companion not installed. */ }
+  if (version===switchVersion) masterOff=off;
+}
+var switchReady=syncMaster().catch(()=>{masterOff=true;});
+chrome.runtime.onMessageExternal?.addListener((m,sender,respond)=>{
+  if (!peer || sender.id!==peer || m?.type!=='MONITOR_SWITCH' || typeof m.enabled!=='boolean') return;
+  switchVersion++;
+  masterOff=!m.enabled;
+  enqueue(async()=>{
+    await chrome.storage.local.set({masterOff:!m.enabled});
+    const current=await read();
+    if (!m.enabled && LessonCore.active(current))
+      await finish(current,'전체 자동화를 종료했습니다.','stopped',false,'global-stop');
+    return {ok:true};
+  }).then(respond,()=>respond({ok:false}));
+  return true;
+});
+
+// Explicit skip is independent of completion. Close only an owned, unchanged
+// player. Never assign elapsed time or progress on a skip or home departure.
+async function releaseCurrent(s,reason) {
+  await finish(s,'현재 작업을 종료했습니다. 다른 강좌를 확인합니다.','stopped',false,reason);
+  const id=s.playerTab;
+  if (!Number.isInteger(id) || id===s.homeTab) return;
+  try {
+    if (s.run) {
+      const p=PlayerSession.pending(s.run).find(x=>x.tab===id && x.index===s.index);
+      if (p) await PlayerSession.close(s,p,{
+        get:id=>chrome.tabs.get(id),probe:id=>messageTab(id,{type:'CHECK_PLAYER'}),
+        remove:id=>chrome.tabs.remove(id),log:record
+      },true);
+      await write(s);
+    } else if (isNative(s) && s.playerToken) {
+      const tab=await chrome.tabs.get(id);
+      if (!nativePlayer(s,tab) || tab.pendingUrl || tab.status!=='complete') return;
+      const probe=await messageTab(id,{type:'CHECK_PLAYER'});
+      const fresh=await chrome.tabs.get(id);
+      if (probe?.ok && probe.signal!=='login' && probe.documentToken===s.playerToken &&
+          fresh.url===tab.url && fresh.status==='complete' && !fresh.pendingUrl && nativePlayer(s,fresh))
+        await chrome.tabs.remove(id);
+    }
+  } catch { await record('close-player',{result:'failed'}); }
+}

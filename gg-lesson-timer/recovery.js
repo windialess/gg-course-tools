@@ -3,7 +3,7 @@
 (() => {
   function wake(s,now) {
     if (now>=s.lastBeat && now-s.lastBeat<=90000) return 'normal';
-    if (!s.run || s.phase!=='waiting' || now<s.lastBeat) return 'stop';
+    if ((!s.run && !(s.provider==='portal' && s.playerToken && s.playerTab!=null)) || s.phase!=='waiting' || !Number.isFinite(s.dueAt) || now<s.lastBeat) return 'stop';
     // Exclude the whole unobserved interval, including the time before sleep.
     s.dueAt+=now-s.lastBeat;
     s.lastBeat=now;
@@ -21,7 +21,7 @@ async function reserveHomeRecovery(message,sender) {
       !['retry','credit','video','unsupported'].includes(message.reason)) return denied;
   const s=await read();
   if (LessonCore.active(s) || (s?.nonce===message.nonce &&
-      ['user','daily-limit','login-required','exam','survey','cleanup-blocked'].includes(s.stopReason))) return denied;
+      ['user','global-stop','skipped','daily-limit','exam','survey','cleanup-blocked'].includes(s.stopReason))) return denied;
   const scan=await messageTab(tab.id,{type:'SCAN_LESSONS',readOnly:true});
   if (!scan?.ok || scan.nonce!==message.nonce || scan.data.fingerprint!==message.fingerprint ||
       scan.data.dailyQuotaNotice || await currentDailyBlock(message.fingerprint)) return denied;

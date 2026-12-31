@@ -57,7 +57,7 @@ function openCourse({ initialState, dailyBlocked = false } = {}) {
           requests.push(message);
           if (message.type === 'RECOVER_HOME') return {ok:true,number:1};
           if (message.type === 'STATUS') return { ok: true, state, dailyBlocked };
-          if (message.type === 'STOP') {
+          if (message.type === 'SKIP') {
             state = { phase: 'stopped', fingerprint, stopReason: 'user', message: '사용자가 중지했습니다.' };
             return { ok: true, state };
           }

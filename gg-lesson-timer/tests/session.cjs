@@ -32,7 +32,7 @@ function harness(count=4, legacy=false) {
       },onCreated:event('created'),onRemoved:event('removed')},
     alarms:{create:async(k,v)=>alarms.set(k,v),clear:async k=>alarms.delete(k),onAlarm:event('alarm')},
     action:{setBadgeText:async()=>{}},notifications:{create:async()=>{}},
-    runtime:{getURL:String,getManifest:()=>({version:'0.4.5'}),onMessage:event('message'),onStartup:event('startup')}
+    runtime:{getURL:String,getManifest:()=>({version:'0.6.0',externally_connectable:{ids:['paired']}}),onMessageExternal:event('external'),onMessage:event('message'),onStartup:event('startup')}
   };
   function restart() {
     ctx=vm.createContext({chrome,URL,crypto,Date:Clock,Intl,console,setTimeout,clearTimeout});
@@ -58,7 +58,7 @@ function harness(count=4, legacy=false) {
     assert.equal(state().phase,'waiting');
   }
   async function tick(seconds=30){now+=seconds*1000;await ctx.checkAlarm();}
-  return {local,checkpoint:()=>'lesson-checkpoint-'+ctx.courseToken(data.fingerprint),session,state,closed,tabs,checks,fail,data,alarms,start,open,tick,restart,send,
+  return {local,listeners,checkpoint:()=>'lesson-checkpoint-'+ctx.courseToken(data.fingerprint),session,state,closed,tabs,checks,fail,data,alarms,start,open,tick,restart,send,
     report:()=>ctx.diagnosticReport(),removed:async id=>{delete tabs[id];await listeners.removed(id);}};
 }
 
@@ -296,4 +296,38 @@ test('auto start cannot skip an earlier unfinished row after progress changes',a
   assert.equal(h.state(),undefined);
   assert.equal((await h.start(true,6)).ok,true);
   assert.equal(h.state().queue[0].number,6);
+});
+
+test('skip releases owned window without asserting time or credit; survey stays',async()=>{
+ const h=harness();await h.start();await h.open();
+ await h.send({type:'SKIP',nonce:'nonce',fingerprint:h.data.fingerprint});
+ assert.equal(h.state().stopReason,'skipped');
+ assert.deepEqual(h.closed,[20]);assert.ok(h.tabs[90]);
+ assert.equal(h.state().run.players[0].elapsed,false);
+ assert.equal(h.state().run.players[0].credited,false);
+ await h.tick();assert.equal(h.state().phase,'stopped');
+});
+test('closed home releases only an unchanged owned player',async()=>{
+ for (const changed of [true,false]){
+   const h=harness();await h.start();await h.open();
+   if (changed) h.checks[20].documentToken='another-document';
+   await h.removed(10);
+   assert.equal(h.state().stopReason,'home-closed');
+   assert.deepEqual(h.closed,changed?[]:[20]);assert.ok(h.tabs[90]);
+ }
+});
+test('global stop survives restart, excludes unrelated senders and allows explicit resume',async()=>{
+ const h=harness();await h.start();await h.open();
+ const change=(enabled,id='paired')=>new Promise(resolve=>{
+   if (!h.listeners.external({type:'MONITOR_SWITCH',enabled},{id},resolve)) resolve(null);
+ });
+ assert.equal(await change(false,'other'),null);
+ assert.equal(h.state().phase,'waiting');
+ assert.equal((await change(false)).ok,true);
+ assert.equal(h.state().stopReason,'global-stop');
+ assert.deepEqual(h.closed,[]);
+ h.restart();await h.tick();
+ assert.equal((await h.start()).ok,false);
+ await change(true);await h.removed(20);
+ assert.equal((await h.start()).ok,true);
 });
