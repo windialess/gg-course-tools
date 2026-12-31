@@ -2,8 +2,8 @@
 export const labels={exam:'시험·평가',survey:'설문',credit:'진도 반영',retry:'강의창 확인',video:'영상 연결',unsupported:'화면 확인',quota:'일일 한도',done:'완료 확인'};
 export const released=flow=>Object.hasOwn(labels,flow);
 export function retryDelay(kind,attempts) {
-  const minimum=({credit:30,retry:180,video:300,unsupported:3600,done:30})[kind]??180;
-  return Math.max(minimum,attempts>=3?1800:0)*1000;
+  const minimum=({credit:30,retry:60,video:90,unsupported:180,done:30})[kind]??180;
+  return Math.max(minimum,attempts>=3?600:0)*1000;
 }
 export function reconcileHolds(state,courses) {
   state.requiredTasks=state.requiredTasks.filter(t=>{
@@ -15,7 +15,7 @@ export function reconcileHolds(state,courses) {
     if (!['survey','exam'].includes(c.required)) continue;
     holdTask(state,c,c.required);
   }
-  state.retryQueue=state.retryQueue.filter(t=>!courses.some(c=>c.name===t.name && c.progress===100));
+  state.retryQueue=state.retryQueue.filter(t=>!courses.some(c=>c.name===t.name && (c.progress===100 || (Number.isFinite(t.progress) && c.progress>t.progress))));
 }
 export function holdTask(state,course,kind) {
   const {name,progress,required:listSignal}=course;
@@ -24,7 +24,7 @@ export function holdTask(state,course,kind) {
 }
 
 // Reset the failure streak on actual progress, a new chapter or a new cause.
-// Repeated unchanged attempts cool down for up to six hours.
+// Repeated unchanged attempts cool down for up to thirty minutes.
 export function queueRetry(state, name, kind, reason, now, minimum=0) {
   const previous=state.retryQueue.find(t=>t.name===name);
   const evidence=state.handoff?.attempt===state.activeCourse?.clickedAt ? state.handoff : null;
@@ -32,7 +32,7 @@ export function queueRetry(state, name, kind, reason, now, minimum=0) {
   const chapter=evidence?.chapter ?? null;
   const same=previous && previous.reason===reason && previous.progress===progress && previous.chapter===chapter;
   const attempts=same?previous.attempts+1:1;
-  const delay=Math.max(minimum,retryDelay(kind,attempts),attempts>=5?21600000:0);
+  const delay=Math.max(minimum,retryDelay(kind,attempts),attempts>=5?1800000:0);
   state.retryQueue=[...state.retryQueue.filter(t=>t.name!==name),
     {name,attempts,progress,chapter,reason,notBefore:now+delay}].slice(-100);
 }

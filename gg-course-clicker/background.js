@@ -256,7 +256,7 @@ async function syncAlarm() {
 }
 
 function deferAttempt(state, name, settings, reason) {
-  const delay = Math.max(180000, validInterval(settings.intervalMinutes) * 120000);
+  const delay = reason==='목록 버튼 확인 실패' ? Math.max(180000, validInterval(settings.intervalMinutes)*120000) : 60000;
   queueRetry(state,name,'retry',reason,now(),delay);
 }
 
@@ -440,7 +440,7 @@ async function waitForTabEffect(before, listTabId) {
   return { changed: false, kind: 'none' };
 }
 
-async function scan({ preview = false, manualOnce = false, retryFailed = false, completionCheck = false } = {}) {
+async function scan({ restart = false, preview = false, manualOnce = false, retryFailed = false, completionCheck = false } = {}) {
   if (busy) return { ok: false, detail: '이미 검사 중입니다.' };
   busy = true;
   let clickAttempted = false;
@@ -571,7 +571,10 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     // a classroom is currently running. Only activeCourse (above) and actual
     // classroom tabs block starting the selected zero-progress course.
     const completed = new Set((state.completedCourses || []).map(c => c.name));
-    const delayed = new Set(state.retryQueue.filter(x => x.notBefore > now()).map(x => x.name));
+    // One fresh attempt after restart. Keep history and all non-launch holds.
+    const canResume = restart && !preview && !afterReload.classrooms.length && !afterReload.pendingPlayers.length;
+    const delayed = new Set(state.retryQueue.filter(x => x.notBefore > now() &&
+      !(canResume && ['강의실 실행 미확인','강의실이 없어 진행 중인 추적 보류'].includes(x.reason))).map(x => x.name));
     for (const t of state.requiredTasks) delayed.add(t.name);
     const counts = new Map();
     for (const course of result.courses) counts.set(course.name,(counts.get(course.name) || 0)+1);
@@ -583,10 +586,18 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
       const detail = unknownCategory ? '구분을 확인할 수 없는 강좌가 있어 자동 실행을 보류합니다. 학습목록의 구분 열을 확인해 주세요.' : !settings.resumeIncomplete && partialCount > 0
         ? `중간 진도 강좌 ${partialCount}개가 있지만 이어하기가 꺼져 있습니다. ‘0~99% 강좌 자동 선택 + 일일 한도 건너뛰기’를 켜주세요.`
         : '현재 실행 가능한 후보가 없어 다음 검사에서 다시 확인합니다. 실패 강좌는 잠시 뒤 자동 재시도합니다.';
-      await setStatus(state, 'NO_TARGET', detail);
+      const waiting=state.retryQueue.filter(x=>x.notBefore>now() && result.courses.some(c=>c.name===x.name));
+      const waitUntil=waiting.length && Math.min(...waiting.map(x=>x.notBefore));
+      await setStatus(state, 'NO_TARGET', waitUntil ?
+        '재시도 대기 '+waiting.length+'개 · '+new Date(waitUntil).toLocaleTimeString('ko-KR')+' 이후 감시 주기에 다시 확인합니다.' : detail);
       return {ok:true};
     }
-    const candidate = targets[0];
+    // Give a different course a turn after a repeated failure, even if the
+    // monitor period is longer than its cooldown. Never starve retries.
+    const failed = state.retryQueue.find(t=>t.name===targets[0].name);
+    const candidate = !restart && failed?.attempts>=2 && targets.length>1 &&
+      failed.notBefore>now()-Math.max(600000,settings.intervalMinutes*120000)
+      ? targets.find(c=>!state.retryQueue.some(t=>t.name===c.name)) || targets[0] : targets[0];
     if (preview || !settings.enabled) {
       await setStatus(state, 'PREVIEW', `새로고침 후 대상 확인: ${candidate.name} (${candidate.progress}%) — 실제 클릭 안 함`);
       return { ok: true };
@@ -661,8 +672,18 @@ async function scan({ preview = false, manualOnce = false, retryFailed = false, 
     await setStatus(state, 'RETRY_PENDING', `이번 검사는 보류하고 다음 주기에 자동으로 재확인합니다: ${redact(e)}`);
     return { ok: false };
   } finally {
+    const retry = !preview && !completionCheck && scanningState &&
+      ['RETRY_PENDING','WAIT_CLASSROOM','UNKNOWN_LIST'].includes(scanningState.stage);
     scanningState = null;
     busy = false;
+    if (retry) {
+      try {
+        const {settings}=await getData();
+        if (settings.enabled && settings.autoContinue && settings.intervalMinutes>0.5 &&
+            !await chrome.alarms.get(COMPLETION_ALARM))
+          await chrome.alarms.create(COMPLETION_ALARM,{delayInMinutes:0.5});
+      } catch { /* The periodic monitor remains scheduled. */ }
+    }
   }
 }
 
@@ -705,6 +726,7 @@ async function observeClassroomDeparture(tabId) {
 chrome.tabs.onCreated.addListener(tab => { void observeSiteTab(tab.id, tab.pendingUrl || tab.url); });
 chrome.tabs.onUpdated.addListener((tabId, changed, tab) => {
   if (changed.url || changed.title || changed.status === 'complete') {
+    if (changed.status==='complete' && isListUrl(tab.url) && !busy) void boot.then(resumeOnce).catch(console.warn);
     void observeSiteTab(tabId, changed.url || tab.pendingUrl || tab.url);
   }
 });
@@ -719,8 +741,24 @@ chrome.alarms.onAlarm.addListener(alarm => {
     return scan({completionCheck:true});
   }
 });
-chrome.runtime.onInstalled.addListener(() => { void initialize(); });
-chrome.runtime.onStartup.addListener(() => { void initialize(); });
+// storage.session survives worker sleep, but resets on browser/extension restart.
+let resuming=false;
+async function resumeOnce() {
+  const session=chrome.storage.session;
+  if (!session || resuming || busy) return;
+  resuming=true;
+  try {
+    if ((await session.get('monitorReady')).monitorReady) return;
+    const {settings}=await getData();
+    if (!settings.enabled) return session.set({monitorReady:true});
+    const lists=(await chrome.tabs.query({})).filter(t=>isListUrl(t.pendingUrl||t.url));
+    if (lists.length!==1 || lists[0].status!=='complete' || lists[0].discarded) return;
+    await session.set({monitorReady:true});
+    await scan({restart:true});
+  } finally { resuming=false; }
+}
+chrome.runtime.onInstalled.addListener(() => { void boot; });
+chrome.runtime.onStartup.addListener(() => { void boot; });
 
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   (async () => {
@@ -769,6 +807,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
       const startNow = message.startNow === true && (starting || changingInterval);
       // Apply before saving: denied permissions must not appear as working mode.
       await syncPopupPolicy(next);
+      if (!next.enabled || starting) await chrome.storage.session?.set({monitorReady:true});
       await chrome.storage.local.set({ settings: next });
       if (starting || changingInterval) {
         const interval = intervalLabel(next.intervalMinutes);
@@ -778,7 +817,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         await setStatus(state, 'OFF', '자동 감시가 꺼졌습니다.');
       }
       await syncAlarm();
-      if (startNow) void scan();
+      if (startNow) void scan({restart:starting});
       return { ok: true };
     }
     if (message?.type === 'PREVIEW') {
@@ -824,4 +863,4 @@ async function initialize() {
     await setStatus(state, 'RETRY_PENDING', `다음 검사에서 자동 재시도합니다: ${redact(e)}`);
   }
 }
-void initialize();
+const boot=initialize().then(resumeOnce).catch(console.warn);

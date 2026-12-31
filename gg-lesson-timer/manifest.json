@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "차시 이동 타이머 (자동 진행 개선판)",
-  "version": "0.4.5",
+  "name": "차시 이동 타이머 (자동 복구판)",
+  "version": "0.5.0",
   "description": "휴넷과 경기도인재개발원 과정 홈에서 차시를 확인하고 지원하는 강의창에 타이머를 연결합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -103,5 +103,5 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "0.4.5-preview"
+  "version_name": "0.5.0-preview"
 }

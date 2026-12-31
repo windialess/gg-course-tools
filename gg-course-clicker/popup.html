@@ -9,7 +9,7 @@
 </head>
 <body>
   <main>
-    <header><h1>GG 학습 클리커</h1><span class="pill">v0.22.1 개선판</span></header>
+    <header><h1>GG 학습 클리커</h1><span class="pill">v0.23.0 자동 복구판</span></header>
     <section class="settings">
       <h2>자동 감시 시작</h2>
       <div class="monitor-actions" role="group" aria-label="자동 감시 주기 선택">
@@ -20,16 +20,16 @@
       </div>
       <div class="actions">
         <button type="button" id="stopMonitor" class="secondary" disabled>감시 중지</button>
-        <button type="button" id="preview" class="secondary">지금 검사 (클릭 없음)</button>
+<button type="button" id="exportDiagnostic" class="secondary">진단 파일 저장</button>
       </div>
-      <p class="hint">주기를 선택하면 즉시 검사하고, 열 수 있는 강좌가 있으면 실행합니다.</p>
+      <p class="hint">감시를 켜 둔 채 Chrome을 다시 열면 학습목록에서 자동으로 재개합니다. 감시 중지 후 주기를 선택하면 실행 대기 강좌도 다시 확인합니다.</p>
       <p class="error" id="error" role="alert"></p>
     </section>
     <section class="progress-card">
       <div class="sectionline"><h2>학습 현황</h2><span id="courseCounts"></span></div>
       <details><summary id="holdSummary">보류 목록</summary>
         <p class="detail" id="holdItems"></p>
-        <p class="hint">필수 설문·평가는 사이트에서 직접 진행하세요. 처리 후 세부 설정에서 지금 다시 시도를 누를 수 있습니다.</p>
+        <p class="hint">필수 설문·평가는 사이트에서 직접 진행하세요. 진도가 바뀌면 자동으로 다시 확인합니다.</p>
       </details>
     </section>
     <section class="schedule">
@@ -55,14 +55,15 @@
       <p id="popupPolicy" class="detail"></p>
     </section>
     <details class="settings">
-      <summary>세부 설정 및 진단</summary>
+      <summary>고급 설정 및 수동 실행</summary>
+        <button type="button" id="preview" class="secondary">지금 검사 (클릭 없음)</button>
+
       <label class="switchline"><span>0~99% 강좌 자동 선택 + 일일 한도 건너뛰기</span><input type="checkbox" id="resumeIncomplete" checked /></label>
       <label class="switchline"><span>설문 안내 확인 + 다음 강좌 계속 진행</span><input type="checkbox" id="autoContinue" checked /></label>
       <button type="button" id="tryOnce" class="stop-button" disabled>학습하기 1회 실행</button>
       <button type="button" id="retryFailed" class="stop-button" disabled>지금 다시 시도</button>
       <div class="actions">
         <button type="button" id="reset" class="secondary">자동 추적 초기화</button>
-        <button type="button" id="exportDiagnostic" class="secondary">진단 파일 저장</button>
       </div>
     </details>
   </main>

@@ -11,6 +11,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function openCourse({ initialState, dailyBlocked = false } = {}) {
   let state = initialState;
+  let clock=1000,reloads=0;
   let poll;
   let completeStart;
   const requests = [];
@@ -32,6 +33,7 @@ function openCourse({ initialState, dailyBlocked = false } = {}) {
   }
 
   vm.runInNewContext(script, {
+    Date:{now:()=>clock}, location:{reload:()=>reloads++},
     crypto: { randomUUID: () => 'nonce' },
     document: {
       createElement: tag => tag === 'div'
@@ -53,6 +55,7 @@ function openCourse({ initialState, dailyBlocked = false } = {}) {
         onMessage: { addListener() {} },
         async sendMessage(message) {
           requests.push(message);
+          if (message.type === 'RECOVER_HOME') return {ok:true,number:1};
           if (message.type === 'STATUS') return { ok: true, state, dailyBlocked };
           if (message.type === 'STOP') {
             state = { phase: 'stopped', fingerprint, stopReason: 'user', message: '사용자가 중지했습니다.' };
@@ -71,7 +74,7 @@ function openCourse({ initialState, dailyBlocked = false } = {}) {
 
   return {
     element,
-    requests,
+    requests,advance:ms=>clock+=ms,reloads:()=>reloads,
     completeStart: reply => completeStart(reply),
     poll: () => poll(),
     click: (id, trusted = true) => handlers.get(`#${id}:click`)({ isTrusted: trusted })
@@ -89,7 +92,7 @@ test('automatic opening hides fallback and a failed attempt enables manual start
   await settle();
   assert.equal(page.element('#manual-start').hidden, false);
   assert.equal(page.element('#start').disabled, false);
-  assert.equal(page.element('#status').textContent, '강의창 연결 실패');
+  assert.match(page.element('#status').textContent, /자동 복구 중/);
   await page.poll();
   await page.click('start', false);
   assert.equal(page.requests.filter(request => request.type === 'START').length, 1);
@@ -130,4 +133,14 @@ test('a prior login or unknown lesson message cannot block an unrelated course',
     await settle();
     assert.deepEqual(original.requests.map(r=>r.type),['STATUS']);
   }
+});
+
+for(const cancel of [true,false]) test('recovery countdown reloads at most once, cancelled='+cancel,async()=>{
+ const page=openCourse();await settle();
+ page.completeStart({ok:false,error:'failed'});await settle();
+ page.advance(14000);await page.poll();assert.equal(page.reloads(),0);
+ if(cancel)await page.click('stop');
+ page.advance(2500);await page.poll();await page.poll();
+ assert.equal(page.reloads(),cancel?0:1);
+ assert.equal(page.requests.filter(r=>r.type==='RECOVER_HOME').length,cancel?0:1);
 });

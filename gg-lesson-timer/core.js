@@ -149,10 +149,25 @@
     // A repeated JavaScript link on complete, numbered portal cards can
     // use an opaque function name. Never execute its source ourselves.
     if (portal) for (const row of rows) {
-      if (row.manualOnly && row.shape && row.actionKind==='js-link' &&
+      if (row.manualOnly && row.shape && (row.actionKind==='js-link' ||
+          (row.actionKind==='inline' && /^fn[A-Z_][a-zA-Z_#]*$/.test(row.shape) &&
+           rows.length>=2 && rows.every(r=>r.complete || r.shape===row.shape))) &&
           rows.some(other=>other!==row && other.shape===row.shape && other.actionKind===row.actionKind)) {
         row.manualOnly=false;
         row.structural=true;
+      }
+    }
+    // Completed portal rows often lose their buttons. Require independent
+    // evidence of the entire sequence before accepting a single final link.
+    if (portal && rows.length>1) {
+      const last=rows.at(-1);
+      const total=Number(displayed(doc.body).match(/(\d+)\s*차시\s*중/)?.[1]);
+      if (total===rows.length && last.manualOnly && last.native && !last.complete &&
+          last.actionKind==='js-link' && last.shape && last.seconds>0 &&
+          rows.slice(0,-1).every(r=>r.complete && r.completionDate) &&
+          !/^(?:alert|confirm|prompt|open|eval|print|fetch|setInterval|setTimeout|close|location|document|history|window|navigator)(?:\.|$)/i.test(last.shape)) {
+        last.manualOnly=false;
+        last.structural=true;
       }
     }
     const known = rows.filter(row => !row.unsupported && !row.native);
@@ -228,10 +243,7 @@
     if (state.creditUntil) return row.number+'차시 완료 내역이 반영되기를 기다리고 있습니다.';
     if (state.phase === 'waiting' && row?.native && state.awaitingClose) {
       const messages={
-        'waiting-video':'영상 종료를 기다립니다. 종료가 확인되면 강의창을 닫고 진도를 확인합니다.',
-        paused:'영상이 일시정지 상태입니다. 강의창에서 재생을 계속해 주세요.',
-        stalled:'영상 시간이 3분 이상 변하지 않았습니다. 재생 상태를 확인해 주세요.',
-        closing:'영상이 끝나 강의창을 닫고 있습니다.',
+        closing:'기준시간이 지나 강의창을 닫고 진도를 확인합니다.',
         recheck:'강의창 종료 상태를 다시 확인하겠습니다.',
         'close-failed':'창을 자동으로 닫지 못했습니다. 학습을 마쳤다면 강의창만 닫아 주세요.',
         'binding-changed':'연결된 영상이나 창이 변경됐습니다. 강의창을 확인해 주세요.',
@@ -245,7 +257,7 @@
       `${row.number}차시 전환 확인 중…\n60초 대기 후 최대 2회 확인합니다. (${state.transition.checks}/2회)` :
       `${row.number}차시 강의 화면을 확인하고 있습니다…\n해당 차시가 확인되면 타이머가 시작됩니다. (최대 2분)`;
     if (state.phase === 'waiting' && row?.native && !state.playerCheckFailures)
-      return row.number+'차시 · 기준시간까지 '+format(Math.ceil((state.dueAt-now)/1000))+'\n학습 후 강의창을 닫으면 완료 내역을 확인합니다.';
+      return row.number+'차시 · 자동 닫기까지 '+format(Math.ceil((state.dueAt-now)/1000))+'\n재생 여부와 관계없이 창을 닫고 사이트에서 완료를 확인합니다.';
     if (state.phase === 'waiting') return state.playerCheckFailures ?
       `${row.number}차시 · 강의창 재확인 중` :
       `${row.number}차시 · 다음 이동까지 ${format(Math.ceil((state.dueAt - now) / 1000))}`;

@@ -699,7 +699,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     popupStatus(sender).then(respond,()=>respond({detail:'과정 홈 연결을 확인해 주세요.'}));
     return true;
   }
-  if (!['RECHECK_CREDIT','PORTAL_PLAYER_LOADED','START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;
+  if (!['RECOVER_HOME','RECHECK_CREDIT','PORTAL_PLAYER_LOADED','START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;
   if (message.type==='TEST_NOTIFICATION') {notifyEnd(null,true).then(respond);return true;}
   if (message.type==='STATUS') {
     read().then(async state=>{
@@ -721,6 +721,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     return true;
   }
   enqueue(async()=>{
+    if (message.type==='RECOVER_HOME') return reserveHomeRecovery(message,sender);
     if (message.type==='RECHECK_CREDIT') {
       const state=await read();
       if (sender.frameId!==0 || !sameHome(state,sender.tab)) return {ok:true};

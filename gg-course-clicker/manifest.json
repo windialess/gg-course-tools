@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "GG 학습 클리커 (자동 진행 개선판)",
+  "name": "GG 학습 클리커 (자동 진행 자동 복구판)",
   "short_name": "GG 클리커",
   "description": "학습목록 감시, 완료 후 다음 강좌 연결, 설문 안내 확인 및 일일 한도 건너뛰기를 지원합니다.",
-  "version": "0.22.1",
-  "version_name": "0.22.1-preview",
+  "version": "0.23.0",
+  "version_name": "0.23.0-preview",
   "minimum_chrome_version": "120",
   "permissions": [
     "alarms",

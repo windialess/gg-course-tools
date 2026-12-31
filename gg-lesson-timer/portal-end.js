@@ -9,23 +9,20 @@
   }
   async function handle(s,home,check) {
     const now=Date.now();
+    // Playback is diagnostic only. The deadline never constitutes completion.
+    if (s.phase!=='waiting' || !Number.isFinite(s.dueAt) || now<s.dueAt || s.creditUntil) return;
     const row=s.queue[s.index];
     const current=home.data.rows.find(r=>r.number===row.number);
     const previous=s.portalEnd;
     const media=snapshot(check);
     const info=s.portalEnd={media,siteComplete:!!current?.complete,
-      attempts:previous?.attempts||0,reason:'waiting-video',
-      lastProgressAt:!previous || media?.currentSeconds!==previous.media?.currentSeconds
-        ? now : previous.lastProgressAt};
+      attempts:previous?.attempts||0,reason:'deadline'};
     s.awaitingClose=true;
     if (!current || (!current.native && !current.complete)) info.reason='row-changed';
-    else if (!media) info.reason='manual';
-    else if (!media.ended) {
-      if (media.paused) info.reason='paused';
-      else if (now-info.lastProgressAt>=180000) info.reason='stalled';
-    } else if (info.attempts>=3) info.reason='close-failed';
+    else if (!media || !check.ok || !s.playerToken || check.documentToken!==s.playerToken) info.reason='manual';
+    else if (info.attempts>=3) info.reason='close-failed';
     else {
-      // Recheck the exact video, top-level document and tab after the prior
+      // Recheck the same video, top-level document and tab after the prior
       // asynchronous storage writes. Never infer an end from time alone.
       info.reason='binding-changed';
       try {
@@ -33,7 +30,7 @@
         const latest=await messageTab(id,{type:'CHECK_PLAYER'});
         if (latest?.signal==='login') return pauseForLogin(s);
         const tab=await chrome.tabs.get(id);
-        if (latest?.ok && snapshot(latest)?.ended && Number.isInteger(check.mediaId) && latest.mediaId===check.mediaId &&
+        if (latest?.ok && snapshot(latest) && (!media.ended || latest.ended===true) && Number.isInteger(check.mediaId) && latest.mediaId===check.mediaId &&
             latest.documentToken===s.playerToken && !tab.pendingUrl && tab.status==='complete' &&
             nativePlayer(s,tab)?.portal && id!==s.homeTab) {
           info.attempts++;

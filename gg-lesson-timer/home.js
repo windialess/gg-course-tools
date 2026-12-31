@@ -12,13 +12,13 @@
     h2{margin:0 0 8px;font-size:18px} #summary{color:#15549e;font-weight:600}
     #fold{float:right;padding:2px 7px;font-size:12px;background:white;color:#344663}
     section.folded{width:auto;padding:10px} .folded h2{display:inline;margin-right:12px;font-size:14px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.4.5 개선판</small></h2>
+    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.5.0 자동 복구판</small></h2>
     <div id="body"><p id="summary"></p><p class="small"><strong>자동 시작 켜짐</strong> · 실행 방법을 확인한 차시만 시작합니다.</p>
     <p id="status" role="status"></p>
-    <div id="manual-start" hidden>
+    <details id="manual-start" hidden><summary>고급 설정 · 직접 시작</summary>
       <label for="lesson">수동으로 시작할 차시</label><select id="lesson"></select>
       <button type="button" id="start" disabled>수동 시작</button>
-    </div>
+    </details>
     <button type="button" id="stop" hidden disabled>중지</button>
     <button id="diagnostics" class="secondary">진단 파일 저장 (JSON)</button><p class="small" id="diag-status" role="status"></p>
     <p class="small">실행 중에는 과정 홈과 강의창을 열어 두세요.</p></div></section>`;
@@ -51,6 +51,21 @@
   let dailyBlockSource = null;
   let optionsKey = '';
   let parked = '';
+  let recoveryAt=0, recoveryReason='', recoverySent=false, recoveryCancelled=false;
+  const recoverable=['retry','video','credit','unsupported'];
+  async function recover(data) {
+    if (!recoveryAt || recoverySent || recoveryCancelled || Date.now()<recoveryAt ||
+        !connected || starting || LessonCore.active(state) || notice() || dailyBlocked) return;
+    recoverySent=true;
+    try {
+      const reply=await chrome.runtime.sendMessage({type:'RECOVER_HOME',nonce,
+        fingerprint:data.fingerprint,reason:recoveryReason});
+      if (!reply?.ok || recoveryCancelled || starting || LessonCore.active(state) || notice() || dailyBlocked) return;
+      const fresh=snapshot();
+      if (fresh.fingerprint===data.fingerprint &&
+          fresh.rows.find(r=>!r.complete)?.number===reply.number) location.reload();
+    } finally { recoveryAt=0; }
+  }
   const pendingSince = Date.now();
   const labels = {
     exam:'시험·평가 확인이 필요합니다. 직접 응시한 뒤 다시 열어 주세요.',
@@ -130,16 +145,22 @@
       if (['unsupported','notice'].includes(flow) && Date.now()-pendingSince>=30000) parked='unsupported';
       if (parked && ['ready','notice','unsupported'].includes(flow)) flow=parked;
       if (parked) autoStartAttempted=true;
-      publish((flow==='unsupported' || flow==='notice') && !parked ? 'checking' : flow,sameCourse?state:null);
-      const canStartManually = !gate && connected && autoStartAttempted && !dailyBlocked && !running && !starting && available.length > 0;
+      if (!recoverySent && !recoveryCancelled && !running && !gate && !dailyBlocked &&
+          firstPending && recoverable.includes(parked) && flow===parked && !starting) {
+        if (!recoveryAt) { recoveryAt=Date.now()+15000; recoveryReason=flow; }
+      } else if (!recoverySent) recoveryAt=0;
+      publish(recoveryAt ? 'checking' : recoveryCancelled && !running ? 'stopped' : (flow==='unsupported' || flow==='notice') && !parked ? 'checking' : flow,sameCourse?state:null);
+      const canStartManually = !gate && connected && (autoStartAttempted || firstPending?.manualOnly) && !dailyBlocked && !running && !starting && available.length > 0;
       manualStart.hidden = !canStartManually;
       start.disabled = !canStartManually;
       select.disabled = !canStartManually;
-      stop.hidden = !running || !sameCourse;
-      stop.disabled = !connected || !running || !sameCourse;
+      stop.hidden = !recoveryAt && (!running || !sameCourse);
+      stop.disabled = !recoveryAt && (!connected || !running || !sameCourse);
       let detail = (gate && !running && flow!=='cleanup_blocked' && labels[gate]) || connectionError || localError;
       if (!detail) {
-        if (parked && labels[parked] && !sameCourse && !running) detail=labels[parked];
+        if (parked==='unsupported' && firstPending?.manualOnly && canStartManually)
+          detail=firstPending.number+'차시의 실행 방식을 확인할 수 없습니다. 아래 수동 시작을 눌러 주세요.';
+        else if (parked && labels[parked] && !sameCourse && !running) detail=labels[parked];
         else if (dailyBlocked) detail = dailyBlockSource==='course-completion-count'
           ? '과정 홈의 오늘 완료 차시 수가 표시된 한도에 도달했습니다. 내일 다시 확인할 수 있습니다.'
           : '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
@@ -152,6 +173,9 @@
         else if (!available.length) detail = '미완료 차시가 없습니다.';
         else detail = autoStartAttempted ? '이어가려면 차시를 선택하고 수동 시작을 누르세요.' : '자동 시작을 준비하고 있습니다…';
       }
+      if (recoveryAt) detail='자동 복구 중 · '+Math.max(0,Math.ceil((recoveryAt-Date.now())/1000))+'초 후 과정 홈과 진도를 다시 확인합니다.';
+      else if (recoveryCancelled && !running) detail='자동 복구를 중지했습니다.';
+      else if (recoverySent && !running && !gate && recoverable.includes(flow)) detail='재확인 대기 · 자동 감시가 켜져 있으면 다른 강좌도 확인합니다.';
       if (status.textContent !== detail) status.textContent = detail;
     } catch (e) {
       const gate=notice();
@@ -255,6 +279,7 @@
     } catch (error) {respond({ok:false, error:error.message});}
   });
   async function startSelected(manual=false) {
+    recoveryAt=0; recoverySent=false; recoveryCancelled=false;
     parked='';
     publish('running');
     const startNumber = Number(select.value);
@@ -284,6 +309,8 @@
   });
   stop.addEventListener('click', async event => {
     if (!event.isTrusted || stop.disabled) return;
+    recoveryCancelled=true; recoveryAt=0;
+    if (!LessonCore.active(state)) {render();return;}
     autoStartAttempted = true;
     try {const reply = await chrome.runtime.sendMessage({type:'STOP',fingerprint:state?.fingerprint}); state=reply.state; localError='';}
     catch {localError='확장 프로그램을 꺼서 중지해 주세요.';}
@@ -314,6 +341,7 @@
       connected = true;
       connectionError = '';
       redraw = data;
+      if (recoveryAt) await recover(data);
       const checkingCredit = (state?.phase==='waiting' && state.creditUntil) ||
         (state?.phase==='verifying' && state.run?.sequential && Date.now()>=state.run.nextAt);
       if (checkingCredit && state.fingerprint===data.fingerprint)
@@ -325,7 +353,10 @@
         render(data);
         if (parked) return;
         const first=data.rows.find(row=>!row.complete);
-        if (first?.unsupported && Date.now()-pendingSince<30000) return;
+        if ((first?.unsupported || first?.manualOnly) && Date.now()-pendingSince<30000) {
+          autoStartAttempted=false;
+          return;
+        }
         autoStartAttempted = true;
         // Retry an error only once on a newly opened home document. Preserve
         // explicit user stops, active timers and completed runs in this course.

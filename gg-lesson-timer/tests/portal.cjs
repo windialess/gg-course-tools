@@ -322,7 +322,7 @@ test('initial player scan retries without another click when video arrives late'
   assert.equal(timers.length,0);
 });
 
-test('an already credited lesson still requires an ended video and its original document binding',async()=>{
+test('credited portal row advances only after the deadline and window close',async()=>{
   const f=fixture(native);
   await settle();
   const media={...video,ended:false};
@@ -330,10 +330,10 @@ test('an already credited lesson still requires an ended video and its original 
   f.rows[0].buttons[0].textContent='복습하기';
   const removed=[];
   f.background.chrome.tabs.remove=async id=>removed.push(id);
-  f.session.lessonTimer.dueAt=Date.now()-1;
+  f.session.lessonTimer.dueAt=Date.now()+30000;
   await f.background.checkAlarm();
   assert.deepEqual(removed,[]);
-  media.ended=true;
+  f.session.lessonTimer.dueAt=Date.now()-1;
   await f.background.checkAlarm();
   assert.deepEqual(removed,[6]);
   await f.closeChild();
@@ -376,19 +376,17 @@ test('five portal lessons with post-close credit: end, close, verify, then open 
   assert.deepEqual(f.clicked,[1,2]);
 });
 
-test('paused at duration or still playing never substitutes for ended',async()=>{
+for (const paused of [true,false]) test('portal deadline closes a verified window without crediting it, paused='+paused, async()=>{
   const f=fixture(native);await settle();
-  const media={...video,ended:false,paused:true,currentTime:457,duration:457};
-  await connect(f,playerUrl,media);
+  await connect(f,playerUrl,{...video,ended:false,paused,currentTime:0,duration:457});
   const closed=[];
   f.background.chrome.tabs.remove=async id=>closed.push(id);
   f.session.lessonTimer.dueAt=Date.now()-1;
   await f.background.checkAlarm();
-  assert.equal(f.session.lessonTimer.portalEnd.reason,'paused');
-  media.paused=false;f.session.lessonTimer.portalEnd.lastProgressAt=Date.now()-200000;
-  await f.background.checkAlarm();
-  assert.equal(f.session.lessonTimer.portalEnd.reason,'stalled');
-  assert.deepEqual(closed,[]);
+  assert.deepEqual(closed,[6]);
+  await f.closeChild();
+  assert.deepEqual(f.clicked,[1]);
+  assert.ok(f.session.lessonTimer.creditUntil);
 });
 
 test('a changed document or navigation prevents post-end removal',async()=>{
@@ -425,4 +423,34 @@ test('portal close failures are bounded and never treated as site credit',async(
   assert.equal(attempts,3);
   assert.deepEqual(f.clicked,[1]);
   assert.equal(f.session.lessonTimer.portalEnd.reason,'close-failed');
+});
+
+test('recovery is bounded across home reloads and rejects stale requests',async()=>{
+ const f=fixture({unknown:true});await settle();
+ f.tabs[0].status='complete';
+ const fingerprint=JSON.stringify(['gg','1234567']);
+ const msg={type:'RECOVER_HOME',nonce:'nonce',reason:'unsupported',fingerprint};
+ assert.equal((await f.send({...msg,nonce:'old'})).ok,false);
+ assert.equal((await f.send({...msg,fingerprint:'different'})).ok,false);
+ assert.equal((await f.send(msg)).ok,true);
+ assert.equal((await f.send(msg)).ok,false);
+ f.session.homeRetries=[1,2].map(n=>({at:Date.now()-60000,number:1,course:fingerprint,nonce:'other'+n}));
+ assert.equal((await f.send(msg)).ok,false);
+ assert.deepEqual(f.clicked,[]);
+});
+test('recovery cannot reload over a popup, a stop, or a running timer',async()=>{
+ const f=fixture({unknown:true});await settle();f.tabs[0].status='complete';
+ const msg={type:'RECOVER_HOME',nonce:'nonce',reason:'retry',fingerprint:JSON.stringify(['gg','1234567'])};
+ f.tabs.push({id:8,openerTabId:5,url:'about:blank'});
+ assert.equal((await f.send(msg)).ok,false);f.tabs.pop();
+ for(const st of [{phase:'stopped',stopReason:'user'},{phase:'waiting'}]){
+   f.session.lessonTimer={nonce:'nonce',...st};
+   assert.equal((await f.send(msg)).ok,false);
+ }
+ assert.deepEqual(f.clicked,[]);
+});
+test('repeated simple local fn handlers work, forms and exams stay untouched',async()=>{
+ for(const [action,expected] of [['fnUnit(1)',[1]],['fnExam(1)',[]],['fnSubmit(1)',[]],['fnUnit(1);other()',[]]]){
+   const f=fixture({action});await settle();assert.deepEqual(f.clicked,expected);
+ }
 });
