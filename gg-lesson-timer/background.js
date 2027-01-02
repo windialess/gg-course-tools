@@ -1002,11 +1002,26 @@ chrome.runtime.onMessageExternal?.addListener((m,sender,respond)=>{
   if (!peer || sender.id!==peer) return;
   // The renderer may be blocked by confirm(). Never queue this behind a
   // message to that renderer. The companion checks the exact dialog text.
+  // A closed dialog is only a wake-up. It never authorizes advancement.
+  if (m?.type==='PLAYER_DIALOG_CLOSED' && Number.isInteger(m.tabId)) {
+    enqueue(async()=>{
+      await switchReady;
+      const s=await read();
+      if (masterOff || s?.mode!=='playback' || s.phase!=='waiting' || s.playerTab!==m.tabId)
+        return {ok:false};
+      await checkAlarm();
+      return {ok:true};
+    }).then(respond,()=>respond({ok:false}));
+    return true;
+  }
   if (m?.type==='PLAYER_DIALOG' && Number.isInteger(m.tabId)) {
     (async()=>{
       await switchReady;
       const tab=await chrome.tabs.get(m.tabId);
       const s=await read(), p=s?.run?.players?.at(-1);
+      if (!masterOff && s?.mode==='playback' && isNative(s) && s.phase==='waiting' &&
+          s.playerTab===m.tabId && s.playerToken && !tab.pendingUrl &&
+          nativePlayer(s,tab)?.host==='study.hunet.co.kr') return true;
       return !!(!masterOff && s?.run?.sequential && ['waiting','cleaning'].includes(s.phase) &&
         p?.token && p.token===s.playerToken && p.tag && p.index===s.index && s.playerTab===m.tabId &&
         LessonCore.playerInfo(tab.url)?.host==='study.hunet.co.kr' &&

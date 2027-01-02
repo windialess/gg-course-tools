@@ -62,3 +62,10 @@ test('only the active paired Hunet player declines the exact next lesson confirm
  gate.automationOff=true;await send();gate.automationOff=false;await send();
  assert.deepEqual(calls,[{accept:false}]);
 });
+test('dialog wake contains only the tab id and tolerates an older companion',async()=>{
+ const messages=[];
+ const c=coordinator({runtime:{getManifest:()=>({externally_connectable:{ids:['timer']}}),
+   sendMessage:async(id,msg)=>{messages.push([id,msg]);throw Error('no listener');}},storage:{local:{}}});
+ await c.afterNext(null);await c.afterNext(45);
+ assert.deepEqual(messages,[['timer',{type:'PLAYER_DIALOG_CLOSED',tabId:45}]]);
+});

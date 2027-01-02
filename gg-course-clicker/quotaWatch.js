@@ -19,7 +19,7 @@ function isSurveyAlert({url, message}) {
 
 // No Runtime/DOM/Network commands. Page events reveal native alert text.
 // Only the caller may approve accepting and closing a bound quota tab.
-export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError, allowNext }) {
+export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError, allowNext, afterNext }) {
   const watched = new Map();
   const pending = new Set();
   const handling = new Set();
@@ -86,8 +86,10 @@ export function createQuotaWatcher({ onLimit, onSurvey, onSession, onError, allo
       // Decline the site's parallel launch. The timer owns the next transition.
       void (async()=>{
         try {
-          if (await allowNext(id) && enabled && dialogs.get(id)===ticket && watched.has(id))
+          if (await allowNext(id) && enabled && dialogs.get(id)===ticket && watched.has(id)) {
             await chrome.debugger.sendCommand({tabId:id},'Page.handleJavaScriptDialog',{accept:false});
+            if (enabled) await afterNext?.(id);
+          }
         } catch (error) { await onError(error); }
         finally { if (dialogs.get(id)===ticket) dialogs.delete(id); }
       })();

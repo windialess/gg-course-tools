@@ -44,5 +44,10 @@ export function coordinator(api) {
       return reply?.ok===true && gate.settings?.enabled===true && !gate.automationOff && !gate.verifySession;
     } catch {return false;}
   }
-  return {signal,remember,restore,allowNext};
+  async function afterNext(tabId) {
+    if (!timer || !Number.isInteger(tabId)) return;
+    try { await api.runtime.sendMessage(timer,{type:'PLAYER_DIALOG_CLOSED',tabId}); }
+    catch { /* Older companions still recheck on their heartbeat. */ }
+  }
+  return {signal,remember,restore,allowNext,afterNext};
 }

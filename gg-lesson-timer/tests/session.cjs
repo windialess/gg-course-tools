@@ -429,3 +429,12 @@ test('after confirmed end, worker recovery closes only the same still ended play
  await h.tick();h.fail.add(20);await h.tick(8);h.restart();h.fail.clear();
  await h.watch(30);assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');
 });
+test('paired dialog close wakes the player but never substitutes for end or site credit',async()=>{
+ const h=await playingFixture();
+ const wake=tabId=>new Promise(resolve=>h.listeners.external({type:'PLAYER_DIALOG_CLOSED',tabId},{id:'paired'},r=>resolve(r.ok)));
+ assert.equal(await wake(90),false);assert.equal(await wake(20),true);
+ assert.equal(h.state().observation.status,'playing');assert.deepEqual(h.closed,[]);
+ Object.assign(h.checks[20],endedClip);await wake(20);await h.tick(8);
+ assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');
+ assert.equal(await wake(20),false);
+});
