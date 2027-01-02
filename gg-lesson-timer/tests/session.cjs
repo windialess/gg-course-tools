@@ -672,3 +672,60 @@ test('A05 replaced button or protected overlay between request and response canc
  assert.equal((await f.call(msg)).result,'skipped');
  assert.equal(f.calls(),0);
 });
+
+// LearningModule: one unnumbered footer, with the action re-rendered at
+// end of playback. No disabled attribute, class or stable button identity.
+async function moduleFooter(){
+ const f=await learningModule({allowMuted:true,reject:'NotAllowedError'});
+ const {h,media}=f,doc=media.ownerDocument,query=doc.querySelectorAll;
+ let clicks=0,buttons=[];
+ const footer=()=>({textContent:'다음 >',ownerDocument:doc,getClientRects:()=>[1],
+   getBoundingClientRect:()=>({left:404,top:744,width:74,height:46}),
+   getAttribute:k=>k==='href'?'javascript:;':'',click(){clicks++;}});
+ media.getBoundingClientRect=()=>({left:30,top:230,width:720,height:405});
+ doc.querySelectorAll=sel=>sel.startsWith('button')?buttons:query(sel);
+ function load(i) {
+   buttons=i===3?[]:[footer()];
+   Object.assign(media,{duration:291,played:{length:0},currentSrc:'clip'+i,ended:false,paused:true,muted:false,currentTime:0});
+ }
+ function end(last=false){
+   Object.assign(media,{ended:true,currentTime:291,paused:true});
+   buttons=last?[]:[footer()];
+ }
+ load(1);
+ for(let i=0;i<3;i++)await h.tick(1);
+ return {...f,load,end,clicks:()=>clicks,footer,buttons:()=>buttons};
+}
+test('A08 unnumbered LearningModule advances once per muted clip and rechecks final credit',async()=>{
+ const {h,load,end,clicks,media}=await moduleFooter();
+ for(let i=1;i<=3;i++){
+   if(i>1){load(i);for(let j=0;j<3;j++)await h.tick(1);}
+   assert.equal(h.state().autoPlay,'muted');assert.ok(media.muted);
+   assert.equal(clicks(),i-1);assert.deepEqual(h.closed,[]);
+   if(i===3){
+     end(true);await h.tick(1);await h.tick(8);
+     assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');
+     assert.equal(h.state().index,0);
+     break;
+   }
+   end();await h.tick(1);await h.tick(2);
+   const nav=(await h.report()).probes.player.navigation;
+   assert.equal(nav.footer,true);assert.equal(nav.kind,'next');assert.equal(nav.page,null);
+   assert.equal(clicks(),i-1);
+   await h.tick(1);assert.equal(clicks(),i);
+   await h.tick(30);assert.equal(clicks(),i);assert.deepEqual(h.closed,[]);
+ }
+ assert.equal(h.state().content.moves,2);
+ h.data.rows[0].complete=true;await h.tick(3);assert.equal(h.state().index,1);
+});
+test('A08 no footer action on a pause, a sidebar, a duplicate, a dialog or a replaced button',async()=>{
+ const {h,end,clicks,media,buttons,footer}=await moduleFooter();
+ media.currentTime=290;media.paused=true;await h.tick(1);await h.tick(10);
+ end();const b=buttons()[0],box=b.getBoundingClientRect;
+ b.getBoundingClientRect=()=>({...box(),left:950});await h.tick(1);await h.tick(4);
+ b.getBoundingClientRect=box;buttons().push(footer());await h.tick(1);await h.tick(5);
+ buttons().pop();await h.tick(1);buttons()[0]=footer();await h.tick(4);
+ const doc=media.ownerDocument,q=doc.querySelectorAll;
+ doc.querySelectorAll=sel=>sel.startsWith('dialog')?[b]:q(sel);
+ await h.tick(5);assert.equal(clicks(),0);assert.deepEqual(h.closed,[]);
+});

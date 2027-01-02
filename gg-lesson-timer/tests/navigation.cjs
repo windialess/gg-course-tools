@@ -28,3 +28,19 @@ test('A06 page evidence and privacy filter',()=>{
  assert.equal(summary.profile,'learning-module');
  assert.doesNotMatch(JSON.stringify(summary),/secret|99/);
 });
+test('A08 footer evidence uses the matching frame, excludes other providers, seeks and unrelated actions',()=>{
+ const el=button();
+ const top={querySelectorAll:q=>q.startsWith('button')?[el]:[]};
+ const frame={ownerDocument:top,getBoundingClientRect:()=>({left:20,top:5,width:700,height:330})};
+ const nested={defaultView:{frameElement:frame},querySelectorAll:()=>[]};
+ const video={tagName:'VIDEO',ownerDocument:nested,played:{length:1},ended:true,currentTime:291,duration:291};
+ Object.assign(el,{ownerDocument:top,getBoundingClientRect:()=>({left:425,top:460,width:70,height:38})});
+ const read=(href=url)=>NavigationDetector.scan(video,top,href).facts;
+ assert.equal(read().kind,'next');assert.equal(read().footer,true);
+ assert.equal(read('https://study.hunet.co.kr/Study/Main.aspx').kind,'ambiguous');
+ assert.equal(read('https://edu.gg.go.kr/study/player.do').kind,'ambiguous');
+ video.seeking=true;assert.equal(read().kind,'ambiguous');
+ video.seeking=false;video.played.length=0;assert.equal(read().kind,'ambiguous');
+ video.played.length=1;el.textContent='다음 차시';assert.notEqual(read().kind,'next');
+ el.textContent='다음';nested.defaultView.frameElement=null;assert.equal(read().kind,'ambiguous');
+});

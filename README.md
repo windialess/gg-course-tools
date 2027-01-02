@@ -4,7 +4,7 @@
 
 [다중 콘텐츠 개발판 ZIP 다운로드](https://github.com/windialess/gg-course-tools/archive/refs/heads/preview/adaptive-playback.zip) · [설치와 복원 안내](TEST_INSTALL_KO.md)
 
-GG 학습 매니저 0.30.1과 GG 차시 도우미 0.7.0으로 구성됩니다. [0.6.2 기준판](https://github.com/windialess/gg-course-tools/tree/preview/playback-mode)은 그대로 보존합니다.
+GG 학습 매니저 0.30.1과 GG 차시 도우미 0.7.1로 구성됩니다. [0.6.2 기준판](https://github.com/windialess/gg-course-tools/tree/preview/playback-mode)은 그대로 보존합니다.
 
 - 한 차시의 영상이 끝나면 사이트의 자동 전환을 기다리고, 확인된 다음 콘텐츠로 이동합니다. 마지막 여부가 불명확하면 창을 유지합니다.
 - 도우미 옵션에서 **차단 시 음소거로 시작**을 선택하면 재생 권한이 거절된 영상에 한해 한 번 더 시도합니다. 기본은 꺼짐입니다. 소리는 강의창에서 켜세요.

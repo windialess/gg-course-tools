@@ -26,12 +26,32 @@
     }
     return pages;
   }
+  // Some LearningModule pages have no counter or persistent disabled
+  // element. Match a single local Next control under the finished video.
+  // Use relative layout, never fixed screen coordinates or a pixel click.
+  function belowFinishedVideo(media,button,top) {
+    if (media?.tagName!=='VIDEO' || !media.ended || media.seeking || media.error ||
+        !(media.played?.length>0) || !(media.duration>0) ||
+        !(media.currentTime>=media.duration-0.25) || !button.ownerDocument) return false;
+    let surface=media;
+    if (media.ownerDocument!==button.ownerDocument) {
+      if (button.ownerDocument!==top) return false;
+      try {surface=media.ownerDocument?.defaultView?.frameElement;} catch {return false;}
+      if (!surface || surface.ownerDocument!==top) return false;
+    }
+    const v=surface.getBoundingClientRect?.(),b=button.getBoundingClientRect?.();
+    if (!v || !b || v.width<240 || v.height<135 || !(b.width>0 && b.height>0)) return false;
+    const gap=b.top-(v.top+v.height);
+    const center=(b.left+b.width/2-v.left)/v.width;
+    return gap>=-4 && gap<=Math.max(160,v.height*0.85) &&
+      center>=0.1 && center<=0.97 && b.width<=v.width*1.05;
+  }
   function scan(media,top=document,href=location.href) {
     const profile=profiles.find(([,matches])=>matches(new URL(href)))?.[0]||'generic';
     const docs=[...new Set([top,media?.ownerDocument].filter(Boolean))];
     const pages=docs.flatMap(pageInfo);
     const {page=null,total=null,complete=false}=pages[0]||{};
-    const facts={profile,page,total,complete,kind:'none',count:0};
+    const facts={profile,page,total,complete,kind:'none',count:0,footer:false};
     const result=(kind,button=null)=>{
       if(button && !ids.has(button))ids.set(button,++serial);
       return {facts:{...facts,kind,id:button?ids.get(button):null},button};
@@ -52,18 +72,21 @@
       if(!/^(?:#|javascript:\s*(?:void\s*\(0\))?\s*;?)?$/i.test(href) ||
          attr(el,'target') || el.hasAttribute?.('download') || el.form ||
          /submit|reset/i.test(attr(el,'type')))continue;
+      const simple=labels.some(t=>/^(다음|next|다음페이지|다음영상)$/.test(t));
       const internal=explicit || (!!scope && (page!==null || labels.some(t=>/페이지|영상|화면|콘텐츠|page|video/.test(t)))) ||
-        (profile==='learning-module' && (page || scope || locked.has(el)) && labels.some(t=>/^(다음|next|다음페이지|다음영상)$/.test(t)));
+        (profile==='learning-module' && (page || scope || locked.has(el)) && simple);
       const disabled=el.disabled || el.hasAttribute?.('disabled') || el.closest?.('[aria-disabled="true"],.disabled,.is-disabled') ||
         el.ownerDocument?.defaultView?.getComputedStyle?.(el)?.pointerEvents==='none';
       if (disabled && profile==='learning-module') locked.add(el);
-      candidates.push({el,internal:internal || (profile==='learning-module' && locked.has(el)),disabled});
+      candidates.push({el,simple,internal:internal || (profile==='learning-module' && locked.has(el)),disabled});
     }
     facts.count=candidates.length;
     if(candidates.length>1)return result('ambiguous');
     if(!candidates.length)return result(page===null?'none':page===total?'last':'more');
-    const {el,internal,disabled}=candidates[0];
-    if(!internal)return result('ambiguous');
+    const {el,simple,internal,disabled}=candidates[0];
+    if (!internal && profile==='learning-module' && !page && simple)
+      facts.footer=belowFinishedVideo(media,el,top);
+    if(!internal && !facts.footer)return result('ambiguous');
     if(page && page===total)return result(disabled?'last':'ambiguous');
     return result(disabled?'disabled':'next',el);
   }

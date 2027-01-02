@@ -60,7 +60,7 @@
     const number=v=>Number.isSafeInteger(v) && v>=0 && v<10000?v:null;
     return {profile:['learning-module','portal','hunet','generic'].includes(n.profile)?n.profile:'unknown',
       kind:['none','disabled','next','more','last','ambiguous','protected'].includes(n.kind)?n.kind:'unknown',
-      page:number(n.page),total:number(n.total),count:number(n.count),complete:n.complete===true};
+      footer:n.footer===true,page:number(n.page),total:number(n.total),count:number(n.count),complete:n.complete===true};
   }
   globalThis.LessonDiag = {navigation,MAX_EVENTS, KEY, safeEvent, tabPath, stateSummary};
 })();
