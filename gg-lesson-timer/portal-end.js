@@ -10,7 +10,7 @@
   async function handle(s,home,check) {
     const now=Date.now();
     // Playback is diagnostic only. The deadline never constitutes completion.
-    if (s.phase!=='waiting' || !Number.isFinite(s.dueAt) || now<s.dueAt || s.creditUntil) return;
+    if (EndPolicy.decide(s,now)!=='deadline') return;
     const row=s.queue[s.index];
     const current=home.data.rows.find(r=>r.number===row.number);
     const previous=s.portalEnd;

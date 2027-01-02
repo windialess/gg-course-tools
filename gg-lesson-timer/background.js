@@ -1,11 +1,10 @@
-importScripts('player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
+importScripts('end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
 const KEY = 'lessonTimer';
 const HEARTBEAT = 'lesson-heartbeat';
 const DEADLINE = 'lesson-deadline';
 const OPEN_TIMEOUT = 120000;
 const HOME_RECONNECT_TIMEOUT = 60000;
 const MESSAGE_TIMEOUT = 4000;
-const STUDY_BUFFER_SECONDS = 10;
 const PLAYER_CHECK_RETRIES = 3;
 const TRANSITION_WAIT_MS = 60000;
 const TRANSITION_RECHECK_INTERVAL_MS = 30000;
@@ -405,7 +404,7 @@ async function attachPlayer(state,tab,documentId,documentToken,signal,launchTag)
   if (state.run) PlayerSession.attach(state,tab,launchTag);
   state.startedAt=Date.now();state.lastBeat=Date.now();
   state.playerVerifiedAt=state.startedAt;
-  state.dueAt=state.startedAt+(row.seconds+STUDY_BUFFER_SECONDS)*1000;
+  state.dueAt=EndPolicy.deadline(state.startedAt,row.seconds);
   await armCleanup(state);
   await write(state);await chrome.alarms.create(DEADLINE,{when:state.dueAt});
   if (state.run && !state.run.sequential && state.index>0) await Settlement.tidyPrevious(state);
@@ -548,8 +547,8 @@ async function checkAlarm() {
   }
   state.lastBeat=now;
   await write(state);
-  if (now<state.dueAt) return;
   if (state.phase==='opening') {
+    if (now<state.dueAt) return;
     if (state.transition) {
       state.transition.checks+=1;
       await record('transition-recheck',{
@@ -570,6 +569,7 @@ async function checkAlarm() {
     return finish(state,'첫 차시 강의창을 2분 동안 확인하지 못했습니다. 팝업 차단·강의 유형을 확인하고 진단 파일을 저장해 주세요.',
       'stopped',true,state.nativeChildren?.length?'video':'error');
   }
+  if (EndPolicy.decide(state,now)!=='deadline') return;
   if (isNative(state)) return PortalEnd.handle(state,home,check);
   if (state.run?.sequential) return HunetSequence.begin(state,check);
   if (state.run) {

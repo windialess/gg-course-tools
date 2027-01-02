@@ -5,7 +5,7 @@ async function armCleanup(s) {
   const p=s.run?.players?.at(-1);
   if (!s.run?.sequential || !p?.owned || !s.playerDocument) return;
   p.deadline=s.dueAt;
-  await chrome.alarms.create(CLEANUP_WATCH,{when:p.deadline+30000,periodInMinutes:0.5});
+  await chrome.alarms.create(CLEANUP_WATCH,{when:EndPolicy.cleanupAt(s,p),periodInMinutes:0.5});
 }
 async function cleanupWatch() {
   await switchReady;
@@ -16,7 +16,7 @@ async function cleanupWatch() {
       !Number.isFinite(p.deadline) || (!failed && !['waiting','cleaning'].includes(s.phase)))
     return chrome.alarms.clear(CLEANUP_WATCH);
   const now=Date.now();
-  if (now<Math.max(s.dueAt||0,p.deadline)+30000 || now<p.retryForceAt) return;
+  if (now<EndPolicy.cleanupAt(s,p) || now<p.retryForceAt) return;
   // Let the regular wake logic account for sleep before using the deadline.
   if (s.phase==='waiting' && now-s.lastBeat>90000) return checkAlarm();
   const tab=(await chrome.tabs.query({})).find(t=>t.id===p.tab);
