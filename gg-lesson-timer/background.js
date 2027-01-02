@@ -265,7 +265,7 @@ function nativePlayer(state,tab) {
   }
   try {
     const u=new URL(tab.url);
-    if (state.nativeChapter || u.origin!=='https://edu.gg.go.kr' ||
+    if (!state.queue[state.index].native || state.nativeChapter || u.origin!=='https://edu.gg.go.kr' ||
         !u.pathname.startsWith('/study/') || isHome(tab.url) ||
         /login|survey|exam|quiz|notice|logout|popStartNew/i.test(u.pathname+' '+u.searchParams.get('method'))) return null;
     const ids=u.searchParams.getAll('atlcNo');

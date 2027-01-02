@@ -18,3 +18,7 @@ test('playlist needs one selected item and recognizes the last one',()=>{
  assert.equal(probe(m).segment,'more');n=1;assert.equal(probe(m).segment,'last');
  n=-1;assert.equal(probe(m).segment,'unknown');
 });
+test('hidden queued media without a selected last item is ambiguous',()=>{
+ const m={ownerDocument:{querySelectorAll:sel=>sel==='video, audio'?[{},{}]:[]}};
+ assert.equal(probe(m).segment,'unknown');
+});

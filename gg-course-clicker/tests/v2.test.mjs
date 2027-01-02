@@ -69,3 +69,11 @@ test('dialog wake contains only the tab id and tolerates an older companion',asy
  await c.afterNext(null);await c.afterNext(45);
  assert.deepEqual(messages,[['timer',{type:'PLAYER_DIALOG_CLOSED',tabId:45}]]);
 });
+test('repeated running reports stay busy even after many hours and do not clear a pending player',async()=>{
+ const {mustWait,observeHandoff}=await import('../handoff.js');
+ const s={activeCourse:{name:'mock',clickedAt:1,homeId:5}};
+ const snapshot={flows:new Map([[5,{flow:'running',chapter:3,run:'x',matches:true}]]),classrooms:[{id:7}]};
+ for(let n=0;n<300;n++)observeHandoff(s,snapshot,[{name:'mock',progress:50}],n*60000);
+ assert.equal(s.handoff.checks,300);assert.equal(s.handoff.classrooms,1);
+ assert.equal(mustWait(s.handoff.flow),true);assert.equal(s.activeCourse.clickedAt,1);
+});

@@ -484,3 +484,20 @@ test('default playback waits past duration, observes real end twice, then requir
  assert.deepEqual(f.clicked,[1]);f.rows[0].buttons[0].textContent='복습하기';
  await f.background.checkAlarm();assert.deepEqual(f.clicked,[1,2]);
 });
+test('portal with a Hunet child checks opener and chapter then waits for post-close credit',async()=>{
+ const f=fixture();delete f.local.lessonMode;await settle();
+ const url='https://study.hunet.co.kr/Study/Main.aspx?courseCd=example&chapterNo=01';
+ await f.openChild(url);const tab=f.tabs.at(-1);
+ const sample={ok:true,documentToken:'player-a',mediaId:1,signal:'media',ended:true,status:'ended',
+   segment:'single',currentTime:15,duration:15};
+ const api=f.background.chrome.tabs,send=api.sendMessage;
+ api.sendMessage=async (id,msg)=>id===6?sample:send(id,msg);
+ const removed=[];api.remove=async id=>removed.push(id);
+ await f.send({type:'PLAYER_READY',...sample},{tab,frameId:0,url});
+ await f.background.checkAlarm();
+ const s=f.session.lessonTimer;assert.equal(s.mode,'playback');
+ s.observation.since-=8100;await f.background.checkAlarm();
+ assert.deepEqual(removed,[6]);await f.closeChild();assert.deepEqual(f.clicked,[1]);
+ f.rows[0].buttons[0].textContent='복습하기';await f.background.checkAlarm();
+ assert.deepEqual(f.clicked,[1,2]);
+});

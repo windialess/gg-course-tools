@@ -10,6 +10,7 @@
   async function handle(s,home,check) {
     const now=Date.now();
     if (!EndPolicy.eligible(s,now)) return;
+    if (s.mode==='playback' && s.portalEnd?.retryAt>now) return;
     const row=s.queue[s.index];
     const current=home.data.rows.find(r=>r.number===row.number);
     const previous=s.portalEnd;
@@ -34,9 +35,19 @@
             (s.mode==='playback'?nativePlayer(s,tab):nativePlayer(s,tab)?.portal) && id!==s.homeTab) {
           info.attempts++;
           info.reason='closing';
+          if (s.mode==='playback') info.retryAt=now+30000;
           await record('portal-end-close',{chapterNumber:row.number,attempt:info.attempts,
             reason:info.siteComplete?'credited':'await-credit'});
           await write(s);
+          if (s.mode==='playback') {
+            const finalCheck=await messageTab(id,{type:'CHECK_PLAYER'});
+            if (!EndPolicy.unchanged(s,finalCheck)) {
+              s.observation=null;
+              s.awaitingClose=false;
+              s.portalEnd=null;
+              return write(s);
+            }
+          }
           const finalTab=await chrome.tabs.get(id);
           if (!finalTab.pendingUrl && finalTab.status==='complete' && finalTab.url===tab.url &&
               !masterOff && (s.mode==='playback'?nativePlayer(s,finalTab):nativePlayer(s,finalTab)?.portal)) {

@@ -438,3 +438,21 @@ test('paired dialog close wakes the player but never substitutes for end or site
  assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');
  assert.equal(await wake(20),false);
 });
+test('global shutdown cancels a pending end and blocks a late playback wake after restart',async()=>{
+ const h=await playingFixture();Object.assign(h.checks[20],endedClip);
+ await h.tick();assert.equal(h.state().observation.final,false);
+ await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
+ h.restart();await h.tick(40);await h.watch(30);
+ const wake=await new Promise(resolve=>h.listeners.external({type:'PLAYER_DIALOG_CLOSED',tabId:20},{id:'paired'},resolve));
+ assert.equal(wake.ok,false);assert.equal(h.state().stopReason,'global-stop');assert.deepEqual(h.closed,[]);
+});
+test('five consecutive playback lessons verify post-close credit and do not reopen on late tab events',async()=>{
+ const h=harness(5);delete h.local.lessonMode;await h.start();
+ for(let i=0;i<5;i++){
+   await h.open({media:endedClip});await h.tick(1);await h.tick(8);
+   assert.equal(h.state().phase,'verifying');assert.equal(h.state().index,i);
+   h.data.rows[i].complete=true;await h.tick(3);await h.removed(20+i);
+   assert.equal(h.state().phase,i===4?'done':'opening');
+ }
+ assert.deepEqual(h.closed,[20,21,22,23,24]);
+});

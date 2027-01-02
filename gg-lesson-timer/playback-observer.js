@@ -8,7 +8,10 @@
     if (!doc) return 'single';
     const groups=doc.querySelectorAll('[data-playlist],.jw-playlist,.vjs-playlist');
     if (groups.length>1) return 'unknown';
-    if (!groups.length) return 'single';
+    if (!groups.length) {
+      // Hidden queued clips can look like a single visible video at an end.
+      return doc.querySelectorAll('video, audio').length>1 ? 'unknown' : 'single';
+    }
     const items=[...groups[0].querySelectorAll('[role="option"],.vjs-playlist-item,.jw-playlist-item')];
     const selected=items.filter(item=>item.matches('[aria-selected="true"],[aria-current="true"],.vjs-selected,.jw-option-active'));
     if (selected.length!==1) return 'unknown';
