@@ -26,7 +26,7 @@ const broadPlayer=manifest.content_scripts.find(x=>x.js.includes('player.js'));
 assert.ok(broadPlayer?.matches.includes('https://*.hunet.co.kr/*'));
 assert.ok(broadPlayer?.exclude_matches.includes('https://*.hunet.co.kr/Home/*'));
 assert.ok(broadPlayer.js.includes('core.js'));
-assert.equal(manifest.version,'0.6.1');
+assert.equal(manifest.version,'0.6.2');
 assert.deepEqual(manifest.host_permissions,['https://*.hunet.co.kr/*','https://edu.gg.go.kr/study/*']);
 assert.ok(manifest.permissions.includes('downloads'));
 // Accept new video player paths and even new Hunet subdomains.
@@ -59,3 +59,6 @@ assert.equal(sandbox.LessonCore.isDailyQuotaNotice('오늘은 더 이상 학습�
 assert.equal(sandbox.LessonCore.isFatalPlayerNotice('동영상을 재생할 수 없습니다.'),true);
 assert.equal(sandbox.LessonCore.isFatalPlayerNotice('학습시 오류 시 대처법'),false);
 assert.ok(manifest.content_scripts.find(x=>x.js.includes('quota-monitor.js'))?.all_frames);
+const pausedLesson={phase:'waiting',mode:'playback',queue:[{number:1}],index:0,observation:{status:'paused'}};
+assert.match(sandbox.LessonCore.describe({...pausedLesson,autoPlay:'blocked'}),/자동 재생이 차단/);
+assert.match(sandbox.LessonCore.describe({...pausedLesson,autoPlay:'started'}),/일시정지/);

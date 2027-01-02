@@ -3,6 +3,14 @@
 (() => {
   const seen=new WeakMap();
   let sequence=0;
+  let attempted=false, interacted=false;
+  const wake=()=>chrome.runtime.sendMessage({type:'MEDIA_CHANGED'}).catch(()=>{});
+  // Record a user pause even when it happens before the first worker probe.
+  if (typeof document!=='undefined') {
+    for (const type of ['play','pause']) document.addEventListener?.(type,e=>{
+      if (e.target?.matches?.('video, audio')) interacted=true;
+    },true);
+  }
   function segment(media) {
     const doc=media.ownerDocument;
     if (!doc) return 'single';
@@ -22,11 +30,12 @@
     if (!item) {
       item={};
       seen.set(media,item);
-      const wake=()=>chrome.runtime.sendMessage({type:'MEDIA_CHANGED'}).catch(()=>{});
+      media.addEventListener?.('pause',()=>{item.paused=true;});
       media.addEventListener?.('emptied',()=>{item.id=null;wake();});
       for (const type of ['ended','playing','pause','error']) media.addEventListener?.(type,wake);
     }
     if (!item.id || item.src!==media.currentSrc) {
+      item.result=undefined;
       item.src=media.currentSrc;
       item.id=++sequence;
     }
@@ -35,7 +44,31 @@
     const status=media.error ? 'error' : !valid ? 'unknown' : media.seeking ? 'buffering' :
       media.ended && time>=length-0.25 && media.played?.length>0 ? 'ended' :
       media.paused ? 'paused' : media.readyState<3 ? 'buffering' : 'playing';
-    return {mediaId:item.id,status,segment:segment(media)};
+    const part=segment(media);
+    const canStart=!attempted && !interacted && !item.paused && status==='paused' &&
+      !media.ended && media.played?.length===0 && time<length && part==='single' &&
+      media.readyState>=1 && typeof media.play==='function';
+    return {mediaId:item.id,status,segment:part,canStart,playResult:item.result};
   }
-  globalThis.PlaybackObserver={inspect};
+  function request(message,token,scan) {
+    if (!token || message.documentToken!==token || attempted) return 'skipped';
+    let target;
+    const check=scan(media=>{target=media;});
+    if (!check.ok || !target || !check.canStart || check.mediaId!==message.mediaId) return 'skipped';
+    if (target.checkVisibility && !target.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) return 'skipped';
+    for (const doc of new Set([document,target.ownerDocument].filter(Boolean))) {
+      if (doc.querySelector('input[type=password]') ||
+          [...doc.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], .modal, .swal2-popup, .ui-dialog, .layerPopup')]
+            .some(el=>el.getClientRects().length)) return 'skipped';
+    }
+    const item=seen.get(target);
+    attempted=true;
+    // Never block the worker on a browser permission prompt or a background tab.
+    const finish=result=>{if(item.id===message.mediaId){item.result=result;wake();}};
+    const fail=err=>finish(err?.name==='NotAllowedError'?'blocked':'failed');
+    try { Promise.resolve(target.play()).then(()=>finish('started'),fail); }
+    catch (err) {fail(err);}
+    return 'requested';
+  }
+  globalThis.PlaybackObserver={inspect,request};
 })();

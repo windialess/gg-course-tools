@@ -8,7 +8,7 @@
   const token = crypto.randomUUID();
   const launchTag=/^lesson_timer_([a-f0-9]{32})$/.exec(globalThis.name)?.[1];
   let reported = false;
-  function inspectPlayback() {
+  function inspectPlayback(select) {
     const documents = [document];
     const visibleMedia = [];
     for (const doc of documents) {
@@ -29,6 +29,7 @@
     }
     if (visibleMedia.length!==1) return {};
     const media=visibleMedia[0];
+    select?.(media);
     return {...PlaybackObserver.inspect(media),ended:media.ended===true,paused:media.paused===true,
       currentTime:media.currentTime,duration:media.duration};
   }
@@ -69,6 +70,10 @@
     return {ok:false, signal:'player-not-found', mediaCount:0, frameCount:frames.length};
   }
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message?.type==='REQUEST_PLAY') {
+      const result=PlaybackObserver.request(message,token,select=>({...probe(),...inspectPlayback(select)}));
+      return respond({result});
+    }
     if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(), ...inspectPlayback(), launchTag, documentToken:token});
   });
   let attempts = 0;
@@ -84,5 +89,8 @@
     }
     if (!reported && ++attempts < 65) setTimeout(report, 2000);
   }
+  document.addEventListener?.('loadedmetadata',()=>{
+    if (reported) chrome.runtime.sendMessage({type:'MEDIA_CHANGED'}).catch(()=>{});
+  },true);
   report();
 })();

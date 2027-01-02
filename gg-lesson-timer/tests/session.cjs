@@ -21,9 +21,10 @@ function harness(count=4, legacy=false) {
     webNavigation:{getFrame:async({tabId})=>({url:tabs[tabId].url,documentId:tabs[tabId].doc||'doc-'+tabId,documentLifecycle:'active'})},
     storage:{session:area(session),local:area(local)},
     tabs:{query:async()=>structuredClone(Object.values(tabs)),get:async id=>structuredClone(tabs[id]),
-      sendMessage:async(id,m)=>{
+      sendMessage:async(id,m,opts)=>{
         if(id===10 && m.type==='SCAN_LESSONS')return {ok:true,nonce:'nonce',data:structuredClone(data)};
         if(id===10 && m.type==='OPEN_LESSON')return {ok:true};
+        if(typeof checks[id]==='function')return checks[id](m,opts);
         if(m.type==='CHECK_PLAYER')return checks[id];
         throw Error('no reply');
       },
@@ -455,4 +456,96 @@ test('five consecutive playback lessons verify post-close credit and do not reop
    assert.equal(h.state().phase,i===4?'done':'opening');
  }
  assert.deepEqual(h.closed,[20,21,22,23,24]);
+});
+
+// Real Hunet content scripts connected to the simulated worker and a single video.
+async function learningModule({reject,tag,timer=false,played=0}={}) {
+  const h=harness(2);
+  if (!timer) delete h.local.lessonMode;
+  await h.start();await h.open({tag});
+  const location=new URL('https://smartlearning.hunet.co.kr/LearningModule?courseCd=TEST&chapterNo=05');
+  h.tabs[20].url=location.href;
+  const events={},messages=[],requests=[];
+  let handler,plays=0;
+  const media={paused:true,played:{length:played},ended:false,readyState:3,duration:311,currentTime:0,
+    getBoundingClientRect:()=>({width:640,height:360}),matches:()=>true,
+    play:async()=>{
+      plays++;
+      if(reject)throw Object.assign(Error('private-error'),{name:reject});
+      media.paused=false;media.played.length=1;
+    }};
+  const doc=media.ownerDocument={querySelector:()=>null,
+    querySelectorAll:sel=>sel.startsWith('video')?[media]:[],
+    addEventListener:(name,fn)=>events[name]=fn};
+  const ctx=vm.createContext({URL,location,document:doc,name:'lesson_timer_'+(tag??h.state().launchTag),
+    crypto:{randomUUID:()=> 'private-token-20'},chrome:{runtime:{
+      onMessage:{addListener:fn=>handler=fn},sendMessage:async m=>messages.push(m.type)}}});
+  for(const file of ['player-url.js','core.js','playback-observer.js','player.js'])
+    vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),ctx,{filename:file});
+  const call=(msg,opts)=>new Promise(resolve=>{
+    if(msg.type==='REQUEST_PLAY')requests.push(opts);
+    handler(msg,{},resolve);
+  });
+  h.checks[20]=call;
+  return {h,call,media,events,requests,messages,plays:()=>plays};
+}
+test('LearningModule requests first play on its owned document once, even after pause and restart',async()=>{
+  const {h,plays,media,messages,requests}=await learningModule();
+  await h.report();assert.equal(plays(),0);
+  await h.tick(1);assert.equal(plays(),1);assert.equal(requests[0].documentId,'doc-20');
+  assert.ok(messages.includes('MEDIA_CHANGED'));
+  await h.tick(1);assert.equal(h.state().observation.status,'playing');
+  assert.equal(h.state().autoPlay,'started');assert.equal(media.currentTime,0);
+  media.paused=true;h.restart();await h.tick(1);await h.tick(30);
+  assert.equal(plays(),1);assert.equal(requests.length,1);
+  assert.equal(h.state().observation.status,'paused');assert.deepEqual(h.closed,[]);
+});
+for(const reject of ['NotAllowedError','NotSupportedError']) test('initial play failure is explicit and passive: '+reject,async()=>{
+  const {h,plays,media}=await learningModule({reject});
+  await h.tick(1);await h.tick(1);h.restart();await h.tick(30);
+  const report=await h.report();
+  const result=reject==='NotAllowedError'?'blocked':'failed';
+  assert.equal(report.state.autoPlay,result);
+  assert.equal(report.state.playbackState,'paused');assert.equal(report.state.finalMediaConfirmed,false);
+  assert.ok(report.events.some(e=>e.code==='auto-play' && e.facts.result===result));
+  assert.doesNotMatch(JSON.stringify(report),/private-/);
+  media.paused=false;await h.tick(1);
+  assert.equal(h.state().observation.status,'playing');assert.equal(plays(),1);
+  assert.deepEqual(h.closed,[]);
+});
+test('timer, unowned tab, previous playback, early manual pause and shutdown never request play',async()=>{
+  for (const options of [{timer:true},{tag:'a'.repeat(32)},{played:1},{pause:true},{stop:true},{pending:true}]) {
+    const {h,media,events,requests,plays}=await learningModule(options);
+    if(options.pause)events.pause({target:media});
+    if(options.pending)h.tabs[20].pendingUrl='https://example.org/';
+    if(options.stop)await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
+    await h.tick(1);assert.equal(requests.length,0);assert.equal(plays(),0);
+  }
+});
+test('a stale request, dialog, hidden clip or source switch cannot start a different video',async()=>{
+  const {call,media,plays}=await learningModule();
+  const check=await call({type:'CHECK_PLAYER'});
+  const start={type:'REQUEST_PLAY',mediaId:check.mediaId,documentToken:check.documentToken};
+  assert.equal((await call({...start,documentToken:'other'})).result,'skipped');
+  const original=media.ownerDocument.querySelectorAll;
+  media.ownerDocument.querySelectorAll=sel=>sel.includes('dialog')?[{getClientRects:()=>[{}]}]:original(sel);
+  assert.equal((await call(start)).result,'skipped');media.ownerDocument.querySelectorAll=original;
+  media.checkVisibility=()=>false;assert.equal((await call(start)).result,'skipped');
+  media.checkVisibility=()=>true;media.currentSrc='other';
+  assert.equal((await call(start)).result,'skipped');assert.equal(plays(),0);
+});
+test('waiting for metadata permits a later first play but a stale session cannot auto-start',async()=>{
+  for(const seconds of [5,61]){
+    const {h,plays,media}=await learningModule();
+    media.readyState=0;await h.tick(1);assert.equal(plays(),0);
+    media.readyState=3;await h.tick(seconds);
+    assert.equal(plays(),seconds===5?1:0);
+  }
+});
+test('closing the course home leaves a diagnostic reason distinct from blocked autoplay',async()=>{
+  const {h}=await learningModule();
+  await h.removed(10);
+  const report=await h.report();
+  assert.equal(report.state.stopReason,'home-closed');
+  assert.equal(report.state.autoPlay,null);
 });

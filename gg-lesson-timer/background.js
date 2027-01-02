@@ -285,6 +285,7 @@ async function openCurrent(state) {
   const row=state.queue[state.index];
   state.mode=await LessonMode.read();
   state.observation=null;
+  state.autoPlay=null;
   const transitioning=state.index>0;
   state.creditUntil=null;
   state.awaitingClose=false;
@@ -455,6 +456,38 @@ async function recoverOpeningPlayer(state) {
     } else await record('player-pending',{reason:check?.signal||'media-not-ready'});
   } catch {await record('player-check-unavailable',{reason:'content-script-missing'});}
 }
+// Only the first unplayed clip of a verified lesson is eligible. Persist the
+// reservation before messaging the player, even if the response gets lost.
+async function initialPlay(s,tab,c,now) {
+  const chapterNumber=s.queue[s.index].number;
+  if (s.autoPlay) {
+    if (s.autoPlay==='requested' && ['started','blocked','failed'].includes(c.playResult)) {
+      s.autoPlay=c.playResult;
+      await record('auto-play',{chapterNumber,result:s.autoPlay});
+    }
+    return;
+  }
+  if (c.status==='playing' || c.status==='ended') {s.autoPlay='observed';return;}
+  if (masterOff || !c.ok || !c.canStart || c.status!=='paused' || !Number.isInteger(c.mediaId) ||
+      !s.playerToken || c.documentToken!==s.playerToken || !tab || tab.pendingUrl ||
+      now-s.startedAt>60000 || s.run?.allComplete) return;
+  if (isNative(s)) {
+    if (!nativePlayer(s,tab)) return;
+  } else {
+    const p=s.run?.players.at(-1);
+    if (!p || p.credited || p.index!==s.index || p.tag!==c.launchTag ||
+        !PlayerSession.matches(s,p,tab,true)) return;
+  }
+  s.autoPlay='requested';
+  await write(s);
+  if (masterOff) return;
+  try {
+    const reply=await messageTab(s.playerTab,{type:'REQUEST_PLAY',documentToken:s.playerToken,
+      mediaId:c.mediaId},s.playerDocument);
+    if (reply?.result!=='requested') s.autoPlay='skipped';
+  } catch {s.autoPlay='unconfirmed';}
+  await record('auto-play',{chapterNumber,result:s.autoPlay});
+}
 async function checkAlarm() {
   await switchReady;
   if (masterOff) return;
@@ -508,10 +541,10 @@ async function checkAlarm() {
   }
   if (state.phase==='opening') await recoverOpeningPlayer(state);
   if (!LessonCore.active(state)) return;
-  let check;
+  let check,player;
   if (state.phase==='waiting') {
     try {
-      const player=await chrome.tabs.get(state.playerTab);
+      player=await chrome.tabs.get(state.playerTab);
       const info=LessonCore.playerInfo(player.url);
       if (isNative(state) ? nativePlayer(state,player) : matchesCurrentLesson(state,info)) {
         check=await messageTab(state.playerTab,{type:'CHECK_PLAYER'});
@@ -542,6 +575,7 @@ async function checkAlarm() {
     const verifiedAt=Date.now();
     const documentChanged=!!state.playerToken && check.documentToken!==state.playerToken;
     if (state.mode==='playback') {
+      await initialPlay(state,player,check,verifiedAt);
       state.observation=EndPolicy.observe(state,check,verifiedAt);
       if (!state.observation.final) {
         state.awaitingClose=false;

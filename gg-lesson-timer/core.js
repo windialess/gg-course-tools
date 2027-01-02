@@ -245,7 +245,12 @@
       const obs=state.observation;
       if (state.playerCheckFailures) return '강의창 연결을 다시 확인하고 있습니다.';
       if (state.awaitingClose) return '강의창 정리 중';
-      const label=({playing:'학습 진행 중',paused:'일시정지 · 재생을 기다립니다.',buffering:'영상 불러오는 중',
+      const paused=({blocked:'자동 재생이 차단됐습니다. 강의창에서 재생을 눌러 주세요.',
+        failed:'자동 재생 실패 · 강의창의 재생 버튼을 확인해 주세요.',
+        requested:'재생 요청 중 · 시작되지 않으면 강의창에서 재생을 눌러 주세요.',
+        unconfirmed:'재생 요청을 확인할 수 없습니다. 강의창을 확인해 주세요.'})[state.autoPlay] ||
+        '일시정지 · 재생을 기다립니다.';
+      const label=({playing:'학습 진행 중',paused,buffering:'영상 불러오는 중',
         error:'영상 연결 확인 중',ended:obs?.segment==='more'?'다음 영상 대기 중':'재생 종료 확인 중'})[obs?.status] || '재생 상태 확인 중';
       const stamp=n=>Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0');
       const time=Number.isFinite(obs?.currentTime) && Number.isFinite(obs.duration) && obs.duration>0

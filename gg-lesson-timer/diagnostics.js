@@ -29,6 +29,7 @@
   const stateSummary = state => state ? {
     phase: state.phase,
     mode:state.mode==='playback'?'playback':'timer',
+    autoPlay:['requested','observed','started','blocked','failed','skipped','unconfirmed'].includes(state.autoPlay)?state.autoPlay:null,
     playbackState:['ended','playing','paused','buffering','error','unknown'].includes(state.observation?.status)?state.observation.status:null,
     finalMediaConfirmed:state.observation?.final===true,
     nextCheckAt:state.run?.nextAt || state.nextCreditCheck || null,
@@ -39,7 +40,7 @@
     startedAt: state.startedAt ? new Date(state.startedAt).toISOString() : null,
     dueAt: state.dueAt ? new Date(state.dueAt).toISOString() : null,
     lastBeat: state.lastBeat ? new Date(state.lastBeat).toISOString() : null,
-    stopReason: ['user','error','timer-ended','daily-limit','login-required','lesson-format-unknown','check-completion','existing-window','cleanup-blocked','survey','exam','video'].includes(state.stopReason) ? state.stopReason : null,
+    stopReason: ['home-closed','user','error','timer-ended','daily-limit','login-required','lesson-format-unknown','check-completion','existing-window','cleanup-blocked','survey','exam','video'].includes(state.stopReason) ? state.stopReason : null,
     // Do not export freeform message: Chrome/site error messages may contain identifiers.
     playerAttached: Number.isInteger(state.playerTab),
     courseVerified: !!state.course,

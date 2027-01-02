@@ -1,11 +1,11 @@
-// Passive, top-level probe. Only the worker can request a check for the
+// Top-level probe with an explicit, worker-authorized first play request. Only the worker can request a check for the
 // newly opened child of a validated portal lesson. No URL or text is exported.
 (() => {
   const url=new URL(location.href);
   if (url.origin!=='https://edu.gg.go.kr' || !url.pathname.startsWith('/study/') ||
       url.searchParams.get('method')==='popStartNew') return;
   const token=crypto.randomUUID();
-  function probe() {
+  function probe(select) {
     let playback={};
     let mediaCount=0, frameCount=0, ended=false, signal='player-not-found';
     const docs=[document];
@@ -20,6 +20,7 @@
         const rect=video.getBoundingClientRect();
         if (rect.width<240 || rect.height<135 || video.error || video.readyState<1) continue;
         mediaCount++;
+        select?.(video);
         ended=video.ended===true;
         playback={...PlaybackObserver.inspect(video),paused:video.paused,currentTime:video.currentTime,duration:video.duration};
         signal='portal-video';
@@ -37,6 +38,8 @@
     return {ok:mediaCount===1,signal,mediaCount,frameCount,ended,...(mediaCount===1?playback:{})};
   }
   chrome.runtime.onMessage.addListener((message,_sender,respond)=>{
+    if (message?.type==='REQUEST_PLAY')
+      return respond({result:PlaybackObserver.request(message,token,probe)});
     if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(),documentToken:token});
   });
   let announced=false;

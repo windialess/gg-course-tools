@@ -501,3 +501,13 @@ test('portal with a Hunet child checks opener and chapter then waits for post-cl
  f.rows[0].buttons[0].textContent='복습하기';await f.background.checkAlarm();
  assert.deepEqual(f.clicked,[1,2]);
 });
+test('portal playback starts a single unplayed video once and keeps a later pause',async()=>{
+ const f=fixture(native);delete f.local.lessonMode;await settle();
+ let calls=0;
+ const m={...video,paused:true,currentTime:0,duration:20,ended:false,played:{length:0},
+   play:async()=>{calls++;m.paused=false;m.played.length=1;}};
+ await connect(f,playerUrl,m);await f.background.checkAlarm();await f.background.checkAlarm();
+ assert.equal(calls,1);assert.equal(f.session.lessonTimer.autoPlay,'started');
+ m.paused=true;await f.background.checkAlarm();assert.equal(calls,1);
+ assert.equal(f.session.lessonTimer.observation.status,'paused');
+});
