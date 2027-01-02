@@ -3,11 +3,19 @@
 const MediaController=(()=>{
   function authorized(s,tab,c) {
     if (masterOff || s.phase!=='waiting' || s.mode!=='playback' || !s.playerToken ||
-        c.documentToken!==s.playerToken || !tab || tab.id!==s.playerTab || tab.pendingUrl ||
-        s.run?.allComplete) return false;
-    if (isNative(s)) return !!nativePlayer(s,tab);
+        c.documentToken!==s.playerToken || !tab || tab.id!==s.playerTab || tab.pendingUrl) return false;
+    if (isNative(s)) return !s.run?.allComplete && !!nativePlayer(s,tab);
     const p=s.run?.players.at(-1);
-    return !!(p && !p.credited && p.index===s.index && p.tag===c.launchTag &&
+    // Home credit may arrive before every clip is done. Keep the credit
+    // intact, and allow only a proven in-lesson transition on the owned tab.
+    if (p?.credited || s.run?.allComplete) {
+      const q=s.content;
+      if (!q || q.pending || c.navigation?.profile!=='learning-module' ||
+          !Number.isInteger(c.mediaId) || q.media!==c.mediaId || q.used.includes('m'+c.mediaId) ||
+          !(q.following===c.mediaId || (c.status==='ended' && c.ended &&
+            c.navigation.kind==='next' && (c.advanced || s.observation?.advanced)))) return false;
+    }
+    return !!(p && p.index===s.index && p.tag===c.launchTag && p.token===s.playerToken &&
               PlayerSession.matches(s,p,tab,true));
   }
   async function observe(s,tab,c,now) {

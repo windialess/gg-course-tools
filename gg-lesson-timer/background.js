@@ -524,6 +524,9 @@ async function checkAlarm() {
       }
     } catch {}
     if (check?.signal==='login') return pauseForLogin(state);
+    if (check?.documentToken && check.documentToken!==state.playerToken && state.content?.pending) {
+      check=await ContentSequence.reconnect(state,player,check,Date.now()) || check;
+    }
     const valid=(check?.ok || PlayerSession.samePlayerShell(state,check) ||
       (state.mode==='playback' && state.content?.moves && ContentSequence.documentPage(check))) && (!state.playerToken || !!check.documentToken) &&
       (!(isNative(state) || state.mode==='playback') || state.playerToken===check.documentToken);
@@ -533,7 +536,18 @@ async function checkAlarm() {
       state.playerCheckFailures=(state.playerCheckFailures||0)+1;
       state.lastBeat=now;
       await write(state);
-      await record('player-check-failed',{attempt:state.playerCheckFailures,reason:check?.signal||'probe-failed'});
+      const pending=state.mode==='playback' && state.content?.pending;
+      let reason=check?.signal||'probe-failed';
+      if (pending) {
+        if (check?.documentToken && check.documentToken!==state.playerToken) reason='document-mismatch';
+        else if (player && !isNative(state) && !matchesCurrentLesson(state,LessonCore.playerInfo(player.url)))
+          reason='lesson-route-mismatch';
+        if (!masterOff && now-pending.at<30000 && state.playerCheckFailures<=5) {
+          const delay=[2000,3000,5000,8000,10000][state.playerCheckFailures-1];
+          await chrome.alarms.create(DEADLINE,{when:Date.now()+delay});
+        }
+      }
+      await record('player-check-failed',{attempt:state.playerCheckFailures,reason});
       if (state.playerCheckFailures>=PLAYER_CHECK_RETRIES && (state.mode==='playback' ||
           state.run?.sequential && state.run.players.at(-1)?.owned)) {
         const tabs=await chrome.tabs.query({});
@@ -716,6 +730,9 @@ async function diagnosticReport(home=null) {
           unsupportedCount:Number.isInteger(d.unsupportedCount)?d.unsupportedCount:0
         } : {
           ok:!!d.ok,signal:d.signal,mediaCount:d.mediaCount||0,frameCount:d.frameCount||0,
+          sameDocument:!!state?.playerToken && d.documentToken===state.playerToken,
+          sameLesson:!!state?.queue?.[state.index] && !isNative(state) ?
+            matchesCurrentLesson(state,LessonCore.playerInfo(tab.url)) : null,
           navigation:LessonDiag.navigation(d.navigation),
           playback:PortalEnd.snapshot(d)||PlayerSession.playback(d)
         };

@@ -729,3 +729,67 @@ test('A08 no footer action on a pause, a sidebar, a duplicate, a dialog or a rep
  doc.querySelectorAll=sel=>sel.startsWith('dialog')?[b]:q(sel);
  await h.tick(5);assert.equal(clicks(),0);assert.deepEqual(h.closed,[]);
 });
+
+async function afterNext(){
+ const f=await moduleFooter(),{h,end,clicks}=f;
+ end();await h.tick(1);await h.tick(3);assert.equal(clicks(),1);
+ h.data.rows[0].complete=true;h.data.progress=50;
+ return f;
+}
+test('A09 early course credit, transient lost probe and worker restart still play the next clip in the same lesson',async()=>{
+ const {h,media,load,end,call,clicks,plays}=await afterNext();
+ delete h.checks[20];await h.tick(1.5);
+ assert.equal(h.state().playerCheckFailures,1);
+ assert.equal(h.state().run.players[0].credited,true);
+ assert.ok(h.alarms.get('lesson-deadline').when>h.state().lastBeat);
+ h.restart();h.checks[20]=call;load(2);media.duration=285;
+ for(let i=0;i<3;i++)await h.tick(1);
+ assert.equal(h.state().autoPlay,'muted');assert.equal(plays(),4);
+ assert.equal(h.state().index,0);assert.deepEqual(h.closed,[]);
+ end();await h.tick(1);await h.tick(3);assert.equal(clicks(),2);
+ load(3);for(let i=0;i<3;i++)await h.tick(1);
+ assert.equal(plays(),6);assert.equal(h.state().index,0);
+ end(true);await h.tick(1);await h.tick(8);
+ assert.equal(h.state().index,1);assert.deepEqual(h.closed,[20]);
+});
+function replaceModule(h,patch={}) {
+ h.tabs[20].doc='second-document';
+ const check={ok:true,signal:'media',mediaCount:1,mediaId:1,documentToken:'private-second',
+   status:'paused',canStart:true,currentTime:0,duration:285,ended:false,paused:true,
+   launchTag:h.state().launchTag,segment:'single',navigation:{profile:'learning-module',kind:'disabled'},...patch};
+ const actions=[];
+ h.checks[20]=(msg,opts)=>{
+   if(msg.type==='REQUEST_PLAY'){
+     actions.push({doc:opts?.documentId,token:msg.documentToken,muted:msg.muted});
+     Object.assign(check,msg.muted?{status:'playing',paused:false,playResult:'muted'}:
+       {playResult:'blocked',canStart:false,canMute:true});
+     return {result:'requested'};
+   }
+   return check;
+ };
+ return actions;
+}
+test('A09 new document in the verified player may reuse the first video number',async()=>{
+ const {h}=await afterNext(),actions=replaceModule(h);
+ for(let i=0;i<4;i++)await h.tick(2);
+ assert.deepEqual(actions,[false,true].map(muted=>({doc:'second-document',token:'private-second',muted})));
+ assert.equal(h.state().autoPlay,'muted');assert.equal(h.state().content.pending,null);
+ assert.equal(h.state().run.players[0].token,'private-second');
+ assert.equal(h.state().run.players[0].credited,true);assert.deepEqual(h.closed,[]);
+ assert.doesNotMatch(JSON.stringify(await h.report()),/private-second|second-document/);
+});
+test('A09 reject unexpected documents, stale transitions, other lessons and missing playback evidence',async()=>{
+ for(const kind of ['wrong-tag','opener','expired','reloaded','dialog','other-chapter','old-document','stop','unrelated']){
+   const {h}=await afterNext();
+   const actions=replaceModule(h,kind==='wrong-tag'?{launchTag:'other'}:kind==='reloaded'?{duration:291}:
+     kind==='dialog'?{navigation:{profile:'learning-module',kind:'protected'}}:{});
+   if(kind==='opener')h.tabs[20].openerTabId=80;
+   if(kind==='other-chapter')h.tabs[20].url=h.tabs[20].url.replace('chapterNo=05','chapterNo=06');
+   if(kind==='old-document')h.tabs[20].doc='doc-20';
+   if(kind==='unrelated')h.state().content.pending=null;
+   if(kind==='stop')await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
+   await h.tick(kind==='expired'?100:3);await h.tick(5);
+   assert.deepEqual(actions,[],kind);assert.deepEqual(h.closed,[],kind);
+   assert.equal(h.state().playerToken,'private-token-20',kind);
+ }
+});
