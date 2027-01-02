@@ -9,18 +9,17 @@
   }
   async function handle(s,home,check) {
     const now=Date.now();
-    // Playback is diagnostic only. The deadline never constitutes completion.
-    if (EndPolicy.decide(s,now)!=='deadline') return;
+    if (!EndPolicy.eligible(s,now)) return;
     const row=s.queue[s.index];
     const current=home.data.rows.find(r=>r.number===row.number);
     const previous=s.portalEnd;
-    const media=snapshot(check);
+    const media=snapshot(check) || (s.mode==='playback' ? PlayerSession.playback(check) : null);
     const info=s.portalEnd={media,siteComplete:!!current?.complete,
-      attempts:previous?.attempts||0,reason:'deadline'};
+      attempts:previous?.attempts||0,reason:EndPolicy.decide(s,now)};
     s.awaitingClose=true;
-    if (!current || (!current.native && !current.complete)) info.reason='row-changed';
+    if (!current || (!current.native && !current.complete && s.mode!=='playback')) info.reason='row-changed';
     else if (!media || !check.ok || !s.playerToken || check.documentToken!==s.playerToken) info.reason='manual';
-    else if (info.attempts>=3) info.reason='close-failed';
+    else if (info.attempts>=3 && s.mode!=='playback') info.reason='close-failed';
     else {
       // Recheck the same video, top-level document and tab after the prior
       // asynchronous storage writes. Never infer an end from time alone.
@@ -30,9 +29,9 @@
         const latest=await messageTab(id,{type:'CHECK_PLAYER'});
         if (latest?.signal==='login') return pauseForLogin(s);
         const tab=await chrome.tabs.get(id);
-        if (latest?.ok && snapshot(latest) && (!media.ended || latest.ended===true) && Number.isInteger(check.mediaId) && latest.mediaId===check.mediaId &&
+        if (latest?.ok && (s.mode==='playback' ? EndPolicy.unchanged(s,latest) : snapshot(latest)) && (!media.ended || latest.ended===true) && Number.isInteger(check.mediaId) && latest.mediaId===check.mediaId &&
             latest.documentToken===s.playerToken && !tab.pendingUrl && tab.status==='complete' &&
-            nativePlayer(s,tab)?.portal && id!==s.homeTab) {
+            (s.mode==='playback'?nativePlayer(s,tab):nativePlayer(s,tab)?.portal) && id!==s.homeTab) {
           info.attempts++;
           info.reason='closing';
           await record('portal-end-close',{chapterNumber:row.number,attempt:info.attempts,
@@ -40,8 +39,8 @@
           await write(s);
           const finalTab=await chrome.tabs.get(id);
           if (!finalTab.pendingUrl && finalTab.status==='complete' && finalTab.url===tab.url &&
-              nativePlayer(s,finalTab)?.portal) {
-            await chrome.tabs.remove(id);
+              !masterOff && (s.mode==='playback'?nativePlayer(s,finalTab):nativePlayer(s,finalTab)?.portal)) {
+            await HunetSequence.remove(id);
             return;
           }
           info.reason='binding-changed';

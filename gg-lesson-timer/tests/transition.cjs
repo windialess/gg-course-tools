@@ -6,7 +6,7 @@ const root=path.join(__dirname,'..');
 function createHarness(){
   let now=1700000000000;
   class Clock extends Date {constructor(...args){super(...(args.length ? args : [now]));} static now(){return now;}}
-  const session={},local={},logs=[],removed=[];
+  const session={},local={lessonMode:'timer'},logs=[],removed=[];
   const tabs={20:{id:20,url:'https://study.hunet.co.kr/Study/Main.aspx?courseCd=TEST&chapterNo=0101',openerTabId:10}};
   let playerCheck;
   const alarms=new Map();

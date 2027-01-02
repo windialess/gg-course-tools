@@ -44,10 +44,10 @@
     const player = s.run.players.at(-1);
     if (!player || player.tab !== s.playerTab || player.index !== s.index)
       throw Error('실행 창 기록을 확인할 수 없습니다.');
-    if (!player.elapsed) await record('timer-elapsed', {chapterNumber:player.number});
+    if (!player.elapsed) await record(s.mode==='playback'?'playback-ended':'timer-elapsed', {chapterNumber:player.number});
     if (player.deadline) player.deadline=Math.max(player.deadline,s.dueAt);
     player.elapsed = true;
-    // Media state is diagnostic only. The verified lesson deadline controls closure.
+    if (s.mode==='playback') await armCleanup(s);
     player.playback = PlayerSession.playback(check);
     return settle(s, true);
   }
@@ -57,7 +57,7 @@
     s.run.checks = 0;
     s.run.nextAt = null;
     s.dueAt = null;
-    s.message = closePlayer ? '기준시간과 여유 10초가 지난 강의창을 닫고 있습니다.' : '사이트 진도 반영을 확인하고 있습니다.';
+    s.message = closePlayer ? '강의창 정리 중' : '사이트 진도 반영을 확인하고 있습니다.';
     await write(s);
     return resume(s);
   }
@@ -81,6 +81,16 @@
     if (!player.closed && s.phase === 'cleaning' && home?.ok) {
       const result = await PlayerSession.close(s, player, api);
       if (result === 'login') return pauseForLogin(s);
+      if (result === 'reobserve') {
+        await chrome.alarms.clear(CLEANUP_WATCH);
+        player.elapsed=false;
+        player.deadline=null;
+        s.phase='waiting';
+        s.observation=null;
+        s.lastBeat=Date.now();
+        await write(s);
+        return;
+      }
       // Verify credit in a new read after unloading. The pre-close page
       // may still show the old completion state or daily count.
       if (player.closed) {

@@ -4,7 +4,8 @@ const CLEANUP_WATCH='lesson-cleanup-watch';
 async function armCleanup(s) {
   const p=s.run?.players?.at(-1);
   if (!s.run?.sequential || !p?.owned || !s.playerDocument) return;
-  p.deadline=s.dueAt;
+  if (s.mode==='playback' && (!p.elapsed || !s.observation?.final)) return;
+  p.deadline=s.mode==='playback' ? Date.now() : s.dueAt;
   await chrome.alarms.create(CLEANUP_WATCH,{when:EndPolicy.cleanupAt(s,p),periodInMinutes:0.5});
 }
 async function cleanupWatch() {
@@ -16,7 +17,8 @@ async function cleanupWatch() {
       !Number.isFinite(p.deadline) || (!failed && !['waiting','cleaning'].includes(s.phase)))
     return chrome.alarms.clear(CLEANUP_WATCH);
   const now=Date.now();
-  if (now<EndPolicy.cleanupAt(s,p) || now<p.retryForceAt) return;
+  const due=EndPolicy.cleanupAt(s,p);
+  if (due===null || now<due || now<p.retryForceAt) return;
   // Let the regular wake logic account for sleep before using the deadline.
   if (s.phase==='waiting' && now-s.lastBeat>90000) return checkAlarm();
   const tab=(await chrome.tabs.query({})).find(t=>t.id===p.tab);
@@ -25,6 +27,11 @@ async function cleanupWatch() {
     const frame=await chrome.webNavigation.getFrame({tabId:p.tab,frameId:0});
     if (!frame || frame.documentId!==s.playerDocument || frame.errorOccurred ||
         frame.documentLifecycle!=='active' || frame.url!==tab.url) return;
+    // A stalled page might already have resumed or switched to another clip.
+    if (s.mode==='playback') {
+      const check=await messageTab(p.tab,{type:'CHECK_PLAYER'},s.playerDocument);
+      if (!EndPolicy.unchanged(s,check) || check.launchTag!==p.tag) return;
+    }
     const latest=await chrome.tabs.get(p.tab);
     if (latest.url!==tab.url || !PlayerSession.matches(s,p,latest,true,true) || masterOff) return;
     p.retryForceAt=now+60000;

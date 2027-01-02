@@ -390,3 +390,42 @@ test('choice is fixed before opening and carried across worker restarts until th
  h.data.rows[0].complete=true;await h.tick();
  assert.equal(h.state().index,1);assert.equal(h.state().mode,'playback');
 });
+
+const endedClip={status:'ended',segment:'single',ended:true,duration:20,currentTime:20};
+async function playingFixture() {
+ const h=harness(2);delete h.local.lessonMode;await h.start();
+ await h.open({media:{...endedClip,status:'playing',currentTime:10,ended:false}});
+ assert.equal(h.state().mode,'playback');return h;
+}
+test('playback default ignores clock, pause, sleep and stale watch; closes once after end and waits for credit',async()=>{
+ const h=await playingFixture();h.local.lessonMode='timer';
+ await h.tick(60);await h.watch(60);h.restart();await h.tick(300);
+ for(const status of ['paused','buffering','unknown','error']) {
+   h.checks[20].status=status;await h.tick();await h.watch();
+ }
+ assert.deepEqual(h.closed,[]);assert.equal(h.state().dueAt,null);
+ Object.assign(h.checks[20],endedClip);await h.tick(1);await h.tick(7);
+ assert.deepEqual(h.closed,[]);await h.tick(1);
+ assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');
+ h.data.rows[0].complete=true;await h.tick(3);
+ assert.equal(h.state().index,1);assert.equal(h.state().mode,'timer');
+});
+test('intermediate segment, replacement, resumed clip and missing player revoke closure',async()=>{
+ const h=await playingFixture();
+ for(const segment of ['more','unknown']) {
+   Object.assign(h.checks[20],endedClip,{segment});await h.tick();await h.tick();
+ }
+ Object.assign(h.checks[20],endedClip);await h.tick();
+ h.checks[20].mediaId=2;await h.tick(9);assert.deepEqual(h.closed,[]);
+ h.fail.add(20);await h.tick(8);assert.equal(h.state().phase,'cleaning');
+ h.fail.clear();h.checks[20].ended=false;h.checks[20].status='playing';
+ await h.watch(31);await h.tick(1);
+ assert.deepEqual(h.closed,[]);assert.equal(h.state().phase,'waiting');
+ delete h.checks[20];await h.tick();await h.tick();await h.tick();await h.watch(60);
+ assert.deepEqual(h.closed,[]);
+});
+test('after confirmed end, worker recovery closes only the same still ended player',async()=>{
+ const h=await playingFixture();Object.assign(h.checks[20],endedClip);
+ await h.tick();h.fail.add(20);await h.tick(8);h.restart();h.fail.clear();
+ await h.watch(30);assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');
+});

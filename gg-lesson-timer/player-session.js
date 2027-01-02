@@ -61,6 +61,7 @@
       } else {
         const check=await api.probe(p.tab);
         if (check?.signal==='login') return 'login';
+        if (!release && s.mode==='playback' && !EndPolicy.unchanged(s,check)) return 'reobserve';
         if ((!check?.ok && !samePlayerShell(s,check)) || !check.documentToken) throw Error('no-response');
         if (check.documentToken!==p.token || check.launchTag!==p.tag) {
           p.owned=false;

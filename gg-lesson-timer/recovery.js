@@ -3,6 +3,11 @@
 (() => {
   function wake(s,now) {
     if (now>=s.lastBeat && now-s.lastBeat<=90000) return 'normal';
+    if (s.phase==='waiting' && s.mode==='playback') {
+      s.observation=null;
+      s.lastBeat=now;
+      return 'verify';
+    }
     if ((!s.run && !(s.provider==='portal' && s.playerToken && s.playerTab!=null)) || s.phase!=='waiting' || !Number.isFinite(s.dueAt) || now<s.lastBeat) return 'stop';
     // Exclude the whole unobserved interval, including the time before sleep.
     s.dueAt+=now-s.lastBeat;

@@ -198,7 +198,7 @@ async function finish(state, message, phase='stopped', closeOnError=true, stopRe
     const result=await notifyEnd(state);
     if (!result.ok) {state.message+='\nChrome/운영체제의 알림 설정을 확인해 주세요.';await write(state);}
   }
-  if (!state.run && !isNative(state) && (phase==='done' || (phase==='stopped'&&closeOnError)) && !state.closeAttempted) {
+  if (state.mode!=='playback' && !state.run && !isNative(state) && (phase==='done' || (phase==='stopped'&&closeOnError)) && !state.closeAttempted) {
     state.closeAttempted=true;await write(state);
     try {
       const tabId=state.playerTab??state.previousPlayerTab;
@@ -246,7 +246,7 @@ function auxiliaryTab(tab) {
   } catch {return false;}
 }
 function isNative(state) {
-  return state?.provider==='portal' && !!state.queue?.[state.index]?.native;
+  return state?.provider==='portal' && (state.mode==='playback' || !!state.queue?.[state.index]?.native);
 }
 
 // A native button does not expose its player ID. Require a single fresh,
@@ -256,6 +256,8 @@ function nativePlayer(state,tab) {
       !state.nativeChildren?.includes(tab.id) || auxiliaryTab(tab)) return null;
   const hunet=LessonCore.playerInfo(tab.url);
   if (hunet) {
+    const row=state.queue[state.index];
+    if (!row.native && !matchesCurrentLesson(state,hunet)) return null;
     if (state.course && state.course!==hunet.course) return null;
     if (/^\d{1,2}$/.test(hunet.chapter) && Number(hunet.chapter)!==state.queue[state.index].number) return null;
     if (state.nativeChapter && hunet.chapter!==state.nativeChapter) return null;
@@ -281,6 +283,8 @@ async function openCurrent(state) {
   if (await sessionPending()) return pauseForLogin(state);
   if (masterOff) return finish(state,'전체 자동화를 종료했습니다.','stopped',false,'global-stop');
   const row=state.queue[state.index];
+  state.mode=await LessonMode.read();
+  state.observation=null;
   const transitioning=state.index>0;
   state.creditUntil=null;
   state.awaitingClose=false;
@@ -296,8 +300,6 @@ async function openCurrent(state) {
     }
   }
   if (state.run) state.launchTag=crypto.randomUUID().replaceAll('-','');
-  state.mode=await LessonMode.read();
-  state.observation=null;
   state.phase='opening';state.openedAt=Date.now();
   state.transition=transitioning ? {checks:0, waitSeconds:60, recheckIntervalSeconds:30, maxChecks:TRANSITION_RECHECKS} : null;
   state.dueAt=state.openedAt+(transitioning ? TRANSITION_WAIT_MS : OPEN_TIMEOUT);
@@ -406,9 +408,17 @@ async function attachPlayer(state,tab,documentId,documentToken,signal,launchTag)
   if (state.run) PlayerSession.attach(state,tab,launchTag);
   state.startedAt=Date.now();state.lastBeat=Date.now();
   state.playerVerifiedAt=state.startedAt;
-  state.dueAt=EndPolicy.deadline(state.startedAt,row.seconds);
-  await armCleanup(state);
-  await write(state);await chrome.alarms.create(DEADLINE,{when:state.dueAt});
+  if (state.mode==='playback') {
+    state.dueAt=null;
+    await chrome.alarms.clear(CLEANUP_WATCH);
+    await chrome.alarms.clear(DEADLINE);
+    await write(state);
+    await chrome.alarms.create(DEADLINE,{when:Date.now()+1000});
+  } else {
+    state.dueAt=EndPolicy.deadline(state.startedAt,row.seconds);
+    await armCleanup(state);
+    await write(state);await chrome.alarms.create(DEADLINE,{when:state.dueAt});
+  }
   if (state.run && !state.run.sequential && state.index>0) await Settlement.tidyPrevious(state);
   await record('player-attached',{chapterNumber:row.number,...LessonDiag.tabPath(tab.url),signal});
   return true;
@@ -456,7 +466,7 @@ async function checkAlarm() {
   if (wake==='stop') return finish(state,'절전 또는 긴 실행 지연이 감지되어 중지했습니다.','stopped',false);
   if (wake==='verify') {
     await write(state);
-    await chrome.alarms.create(DEADLINE,{when:state.dueAt});
+    if (state.dueAt) await chrome.alarms.create(DEADLINE,{when:state.dueAt});
     await record('resume-check',{reason:'unobserved-time-excluded'});
   }
   if (state.creditUntil) return afterNativeClose(state);
@@ -468,7 +478,8 @@ async function checkAlarm() {
   if (!home?.ok) {
     state.homeUnavailableSince??=now;state.lastBeat=now;
     await record('home-unavailable',{reason:'scan-no-response',phase:state.phase});
-    if (state.run?.sequential && state.phase==='waiting' && state.run.players.at(-1)?.owned) {
+    if (state.phase==='waiting' && (state.mode==='playback' || state.run?.sequential && state.run.players.at(-1)?.owned)) {
+      state.observation=null;
       state.playerVerifiedAt??=now;
       state.playerCheckFailures=(state.playerCheckFailures||0)+1;
       state.message='과정 홈 응답 대기 · 자동 재검사 중';
@@ -508,17 +519,18 @@ async function checkAlarm() {
     } catch {}
     if (check?.signal==='login') return pauseForLogin(state);
     const valid=(check?.ok || PlayerSession.samePlayerShell(state,check)) && (!state.playerToken || !!check.documentToken) &&
-      (!isNative(state) || state.playerToken===check.documentToken);
+      (!(isNative(state) || state.mode==='playback') || state.playerToken===check.documentToken);
     if (!valid) {
+      state.observation=null;
       state.playerVerifiedAt??=state.lastBeat;
       state.playerCheckFailures=(state.playerCheckFailures||0)+1;
       state.lastBeat=now;
       await write(state);
       await record('player-check-failed',{attempt:state.playerCheckFailures,reason:check?.signal||'probe-failed'});
-      if (state.playerCheckFailures>=PLAYER_CHECK_RETRIES && state.run?.sequential &&
-          state.run.players.at(-1)?.owned) {
+      if (state.playerCheckFailures>=PLAYER_CHECK_RETRIES && (state.mode==='playback' ||
+          state.run?.sequential && state.run.players.at(-1)?.owned)) {
         const tabs=await chrome.tabs.query({});
-        if (!tabs.some(tab=>tab.id===state.playerTab)) return HunetSequence.settle(state);
+        if (!tabs.some(tab=>tab.id===state.playerTab)) return isNative(state)?afterNativeClose(state):HunetSequence.settle(state);
         state.message='강의창 응답 대기 · 연결을 자동으로 다시 확인합니다.';
         await write(state);
         return;
@@ -529,7 +541,15 @@ async function checkAlarm() {
     }
     const verifiedAt=Date.now();
     const documentChanged=!!state.playerToken && check.documentToken!==state.playerToken;
-    if (state.playerCheckFailures || documentChanged) {
+    if (state.mode==='playback') {
+      state.observation=EndPolicy.observe(state,check,verifiedAt);
+      if (!state.observation.final) {
+        state.awaitingClose=false;
+        state.portalEnd=null;
+        if (state.observation.since!=null)
+          await chrome.alarms.create(DEADLINE,{when:state.observation.since+8000});
+      }
+    } else if (state.playerCheckFailures || documentChanged) {
       state.dueAt+=Math.max(0,verifiedAt-(state.playerVerifiedAt ?? state.lastBeat));
       if (documentChanged) {
         state.playerDocument=null;
@@ -571,7 +591,7 @@ async function checkAlarm() {
     return finish(state,'첫 차시 강의창을 2분 동안 확인하지 못했습니다. 팝업 차단·강의 유형을 확인하고 진단 파일을 저장해 주세요.',
       'stopped',true,state.nativeChildren?.length?'video':'error');
   }
-  if (EndPolicy.decide(state,now)!=='deadline') return;
+  if (masterOff || !EndPolicy.eligible(state,now)) return;
   if (isNative(state)) return PortalEnd.handle(state,home,check);
   if (state.run?.sequential) return HunetSequence.begin(state,check);
   if (state.run) {
@@ -731,6 +751,15 @@ async function downloadDiagnostics(sender) {
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if (message?.type==='POPUP_STATUS') {
     popupStatus(sender).then(respond,()=>respond({detail:'과정 홈 연결을 확인해 주세요.'}));
+    return true;
+  }
+  if (message.type==='MEDIA_CHANGED') {
+    if (sender.frameId!==0 || !sender.tab) return;
+    enqueue(async()=>{
+      const s=await read();
+      if (!masterOff && s?.mode==='playback' && s.phase==='waiting' && s.playerTab===sender.tab.id &&
+          (!s.playerDocument || s.playerDocument===sender.documentId)) await checkAlarm();
+    }).then(()=>respond({ok:true}),()=>respond({ok:false}));
     return true;
   }
   if (!['SKIP','RECOVER_HOME','RECHECK_CREDIT','PORTAL_PLAYER_LOADED','START','STOP','STATUS','PLAYER_READY','PLAYER_PROBE','DAILY_LIMIT_NOTICE','FATAL_LESSON_NOTICE','LOGIN_NOTICE','TEST_NOTIFICATION','DOWNLOAD_DIAGNOSTICS'].includes(message?.type)) return;

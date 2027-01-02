@@ -28,6 +28,10 @@
   };
   const stateSummary = state => state ? {
     phase: state.phase,
+    mode:state.mode==='playback'?'playback':'timer',
+    playbackState:['ended','playing','paused','buffering','error','unknown'].includes(state.observation?.status)?state.observation.status:null,
+    finalMediaConfirmed:state.observation?.final===true,
+    nextCheckAt:state.run?.nextAt || state.nextCreditCheck || null,
     chapterNumber: Number(state.queue?.[state.index]?.number) || null,
     queueLength: state.queue?.length || 0,
     stepIndex: state.index ?? null,

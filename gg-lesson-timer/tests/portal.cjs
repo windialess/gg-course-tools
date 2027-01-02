@@ -469,3 +469,18 @@ test('a portal player must be reverified after sleep and idle time is not credit
  s.lastBeat=Date.now()-120000;await f.background.checkAlarm();
  assert.equal(s.phase,'waiting');assert.ok(s.dueAt>=previous+120000);
 });
+
+test('default playback waits past duration, observes real end twice, then requires portal credit',async()=>{
+ const f=fixture(native);delete f.local.lessonMode;await settle();
+ const m={...video,paused:false,currentTime:2,duration:10,ended:false,played:{length:1}};
+ await connect(f,playerUrl,m);
+ const s=f.session.lessonTimer;
+ assert.equal(s.mode,'playback');assert.equal(s.dueAt,null);
+ const removed=[];f.background.chrome.tabs.remove=async id=>removed.push(id);
+ s.startedAt-=600000;await f.background.checkAlarm();assert.deepEqual(removed,[]);
+ m.ended=true;m.currentTime=10;await f.background.checkAlarm();
+ assert.deepEqual(removed,[]);s.observation.since-=8100;
+ await f.background.checkAlarm();assert.deepEqual(removed,[6]);await f.closeChild();
+ assert.deepEqual(f.clicked,[1]);f.rows[0].buttons[0].textContent='복습하기';
+ await f.background.checkAlarm();assert.deepEqual(f.clicked,[1,2]);
+});
