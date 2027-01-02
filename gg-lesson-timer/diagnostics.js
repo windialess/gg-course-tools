@@ -29,7 +29,8 @@
   const stateSummary = state => state ? {
     phase: state.phase,
     mode:state.mode==='playback'?'playback':'timer',
-    autoPlay:['requested','observed','started','blocked','failed','skipped','unconfirmed'].includes(state.autoPlay)?state.autoPlay:null,
+    advanced:state.observation?.advanced===true,
+    autoPlay:['muted-requested','muted','muted-failed','requested','observed','started','blocked','failed','skipped','unconfirmed'].includes(state.autoPlay)?state.autoPlay:null,
     playbackState:['ended','playing','paused','buffering','error','unknown'].includes(state.observation?.status)?state.observation.status:null,
     finalMediaConfirmed:state.observation?.final===true,
     nextCheckAt:state.run?.nextAt || state.nextCreditCheck || null,

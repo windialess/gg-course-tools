@@ -459,19 +459,20 @@ test('five consecutive playback lessons verify post-close credit and do not reop
 });
 
 // Real Hunet content scripts connected to the simulated worker and a single video.
-async function learningModule({reject,tag,timer=false,played=0}={}) {
+async function learningModule({reject,tag,timer=false,played=0,allowMuted=false}={}) {
   const h=harness(2);
+  h.local.allowMutedStart=allowMuted;
   if (!timer) delete h.local.lessonMode;
   await h.start();await h.open({tag});
   const location=new URL('https://smartlearning.hunet.co.kr/LearningModule?courseCd=TEST&chapterNo=05');
   h.tabs[20].url=location.href;
   const events={},messages=[],requests=[];
   let handler,plays=0;
-  const media={paused:true,played:{length:played},ended:false,readyState:3,duration:311,currentTime:0,
+  const media={tagName:'VIDEO',muted:false,paused:true,played:{length:played},ended:false,readyState:3,duration:311,currentTime:0,
     getBoundingClientRect:()=>({width:640,height:360}),matches:()=>true,
     play:async()=>{
       plays++;
-      if(reject)throw Object.assign(Error('private-error'),{name:reject});
+      if(reject && !(allowMuted && reject==='NotAllowedError' && !media.denyMuted && media.muted))throw Object.assign(Error('private-error'),{name:reject});
       media.paused=false;media.played.length=1;
     }};
   const doc=media.ownerDocument={querySelector:()=>null,
@@ -548,4 +549,26 @@ test('closing the course home leaves a diagnostic reason distinct from blocked a
   const report=await h.report();
   assert.equal(report.state.stopReason,'home-closed');
   assert.equal(report.state.autoPlay,null);
+});
+test('A01 muted fallback needs opt-in at lesson start and a real permission rejection',async()=>{
+ for(const [allowMuted,reject,denyMuted,result] of [
+   [false,'NotAllowedError',false,'blocked'],[true,'NotAllowedError',false,'muted'],
+   [true,'NotAllowedError',true,'muted-failed'],[true,'NotSupportedError',false,'failed']]){
+   const {h,media,plays}=await learningModule({allowMuted,reject});
+   media.denyMuted=denyMuted;h.local.allowMutedStart=!allowMuted;
+   await h.tick(1);h.restart();await h.tick(1);await h.tick(1);await h.tick(30);
+   assert.equal(h.state().autoPlay,result);
+   assert.equal(plays(),result.startsWith('muted')?2:1);
+   assert.equal(media.muted,result==='muted');
+   assert.equal(media.currentTime,0);assert.deepEqual(h.closed,[]);
+ }
+});
+test('A01 user pause or stop following denial cancels muted retry',async()=>{
+ for(const stop of [true,false]){
+   const {h,media,events,plays}=await learningModule({reject:'NotAllowedError',allowMuted:true});
+   await h.tick(1);
+   if(stop)await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
+   else events.pause({target:media});
+   await h.tick(1);assert.equal(plays(),1);
+ }
 });

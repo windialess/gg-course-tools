@@ -32,7 +32,7 @@
   function observe(s,c,now) {
     const status=['ended','playing','paused','error','buffering'].includes(c?.status) ? c.status : 'unknown';
     const since=candidate(s,c) ? (unchanged(s,c) ? s.observation.since ?? now : now) : null;
-    return {status,mediaId:c?.mediaId,segment:c?.segment,currentTime:c?.currentTime,
+    return {status,advanced:c?.advanced===true,muted:c?.muted===true,mediaId:c?.mediaId,segment:c?.segment,currentTime:c?.currentTime,
       duration:c?.duration,at:now,since,final:since!==null && now-since>=8000};
   }
   function eligible(s,now) {

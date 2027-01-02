@@ -2,6 +2,31 @@
   const group=document.querySelector('fieldset');
   const result=document.querySelector('#result');
   const radios=[...group.querySelectorAll('input')];
+  const mute=document.querySelector('#muted-start');
+  if (mute?.addEventListener) {
+    let rev=0;
+    chrome.storage.onChanged.addListener((changes,area)=>{
+      if (area==='local' && changes.allowMutedStart) {
+        rev++;
+        mute.checked=changes.allowMutedStart.newValue===true;
+        mute.disabled=false;
+      }
+    });
+    LessonMode.readMuted().then(value=>{
+      if (!rev) {mute.checked=value;mute.disabled=false;}
+    }).catch(()=>{mute.disabled=true;});
+    mute.addEventListener('change',async()=>{
+      const requested=mute.checked, before=rev;
+      mute.disabled=true;
+      try {
+        await chrome.storage.local.set({allowMutedStart:requested});
+        result.textContent='저장했습니다. 다음 차시부터 적용됩니다.';
+      } catch {
+        if (before===rev) mute.checked=!requested;
+        result.textContent='저장하지 못했습니다. 다시 선택해 주세요.';
+      } finally {mute.disabled=false;}
+    });
+  }
   let saved=null, revision=0;
   function render(mode) {
     saved=LessonMode.normalize(mode);

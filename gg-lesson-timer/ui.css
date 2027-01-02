@@ -17,6 +17,7 @@ label input{width:17px;height:17px;margin:4px 0;flex:none;accent-color:var(--acc
 label span span{display:block;margin-top:4px;color:var(--muted)}
 strong{font-size:16px}
 small{border-radius:6px;padding:2px 6px;color:var(--accent);background:#deefe7}
+.muted-start{margin-top:18px;border-style:dashed}
 #result{font-size:13px;color:var(--muted);margin:18px 0 0}
 .popup{width:334px}
 #status{white-space:pre-line;padding:14px;border-radius:12px;background:#eef6f3;margin:0 0 14px;font-weight:500}

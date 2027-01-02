@@ -3,12 +3,12 @@
 (() => {
   const seen=new WeakMap();
   let sequence=0;
-  let attempted=false, interacted=false;
+  const touched=new WeakSet();
   const wake=()=>chrome.runtime.sendMessage({type:'MEDIA_CHANGED'}).catch(()=>{});
   // Record a user pause even when it happens before the first worker probe.
   if (typeof document!=='undefined') {
     for (const type of ['play','pause']) document.addEventListener?.(type,e=>{
-      if (e.target?.matches?.('video, audio')) interacted=true;
+      if (e.target?.matches?.('video, audio')) touched.add(e.target);
     },true);
   }
   function segment(media) {
@@ -31,11 +31,21 @@
       item={};
       seen.set(media,item);
       media.addEventListener?.('pause',()=>{item.paused=true;});
+      media.addEventListener?.('seeking',()=>{item.last=null;});
+      media.addEventListener?.('timeupdate',()=>{
+        if (item.advanced || media.seeking || media.paused || item.src!==media.currentSrc) return;
+        if (item.last!=null && media.currentTime>item.last && media.played?.length) {
+          item.advanced=true;
+          wake();
+        }
+        item.last=media.currentTime;
+      });
       media.addEventListener?.('emptied',()=>{item.id=null;wake();});
       for (const type of ['ended','playing','pause','error']) media.addEventListener?.(type,wake);
     }
     if (!item.id || item.src!==media.currentSrc) {
-      item.result=undefined;
+      if (item.src!==undefined && item.src!==media.currentSrc) touched.delete(media);
+      Object.assign(item,{attempted:false,paused:false,advanced:false,last:null,result:undefined});
       item.src=media.currentSrc;
       item.id=++sequence;
     }
@@ -45,16 +55,19 @@
       media.ended && time>=length-0.25 && media.played?.length>0 ? 'ended' :
       media.paused ? 'paused' : media.readyState<3 ? 'buffering' : 'playing';
     const part=segment(media);
-    const canStart=!attempted && !interacted && !item.paused && status==='paused' &&
+    const eligible=!touched.has(media) && !item.paused && status==='paused' &&
       !media.ended && media.played?.length===0 && time<length && part==='single' &&
       media.readyState>=1 && typeof media.play==='function';
-    return {mediaId:item.id,status,segment:part,canStart,playResult:item.result};
+    return {mediaId:item.id,status,segment:part,canStart:eligible && !item.attempted,
+      canMute:eligible && item.result==='blocked' && !media.muted && media.tagName==='VIDEO',
+      advanced:item.advanced,muted:!!media.muted,playResult:item.result};
   }
   function request(message,token,scan) {
-    if (!token || message.documentToken!==token || attempted) return 'skipped';
+    if (!token || message.documentToken!==token) return 'skipped';
     let target;
     const check=scan(media=>{target=media;});
-    if (!check.ok || !target || !check.canStart || check.mediaId!==message.mediaId) return 'skipped';
+    const muted=message.muted===true;
+    if (!check.ok || !target || !(muted?check.canMute:check.canStart) || check.mediaId!==message.mediaId) return 'skipped';
     if (target.checkVisibility && !target.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) return 'skipped';
     for (const doc of new Set([document,target.ownerDocument].filter(Boolean))) {
       if (doc.querySelector('input[type=password]') ||
@@ -62,11 +75,16 @@
             .some(el=>el.getClientRects().length)) return 'skipped';
     }
     const item=seen.get(target);
-    attempted=true;
+    item.attempted=true;
+    item.result='pending';
+    if (muted) target.muted=true;
     // Never block the worker on a browser permission prompt or a background tab.
     const finish=result=>{if(item.id===message.mediaId){item.result=result;wake();}};
-    const fail=err=>finish(err?.name==='NotAllowedError'?'blocked':'failed');
-    try { Promise.resolve(target.play()).then(()=>finish('started'),fail); }
+    const fail=err=>{
+      if (muted && item.id===message.mediaId && target.paused && item.src===target.currentSrc) target.muted=false;
+      finish(muted?'muted-failed':err?.name==='NotAllowedError'?'blocked':'failed');
+    };
+    try { Promise.resolve(target.play()).then(()=>finish(muted?'muted':'started'),fail); }
     catch (err) {fail(err);}
     return 'requested';
   }

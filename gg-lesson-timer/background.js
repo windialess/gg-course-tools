@@ -1,4 +1,4 @@
-importScripts('mode-settings.js','end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
+importScripts('mode-settings.js','media-controller.js','end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
 const KEY = 'lessonTimer';
 const HEARTBEAT = 'lesson-heartbeat';
 const DEADLINE = 'lesson-deadline';
@@ -286,6 +286,8 @@ async function openCurrent(state) {
   state.mode=await LessonMode.read();
   state.observation=null;
   state.autoPlay=null;
+  state.allowMuted=state.mode==='playback' && await LessonMode.readMuted();
+  state.clipStartedAt=null;
   const transitioning=state.index>0;
   state.creditUntil=null;
   state.awaitingClose=false;
@@ -456,38 +458,6 @@ async function recoverOpeningPlayer(state) {
     } else await record('player-pending',{reason:check?.signal||'media-not-ready'});
   } catch {await record('player-check-unavailable',{reason:'content-script-missing'});}
 }
-// Only the first unplayed clip of a verified lesson is eligible. Persist the
-// reservation before messaging the player, even if the response gets lost.
-async function initialPlay(s,tab,c,now) {
-  const chapterNumber=s.queue[s.index].number;
-  if (s.autoPlay) {
-    if (s.autoPlay==='requested' && ['started','blocked','failed'].includes(c.playResult)) {
-      s.autoPlay=c.playResult;
-      await record('auto-play',{chapterNumber,result:s.autoPlay});
-    }
-    return;
-  }
-  if (c.status==='playing' || c.status==='ended') {s.autoPlay='observed';return;}
-  if (masterOff || !c.ok || !c.canStart || c.status!=='paused' || !Number.isInteger(c.mediaId) ||
-      !s.playerToken || c.documentToken!==s.playerToken || !tab || tab.pendingUrl ||
-      now-s.startedAt>60000 || s.run?.allComplete) return;
-  if (isNative(s)) {
-    if (!nativePlayer(s,tab)) return;
-  } else {
-    const p=s.run?.players.at(-1);
-    if (!p || p.credited || p.index!==s.index || p.tag!==c.launchTag ||
-        !PlayerSession.matches(s,p,tab,true)) return;
-  }
-  s.autoPlay='requested';
-  await write(s);
-  if (masterOff) return;
-  try {
-    const reply=await messageTab(s.playerTab,{type:'REQUEST_PLAY',documentToken:s.playerToken,
-      mediaId:c.mediaId},s.playerDocument);
-    if (reply?.result!=='requested') s.autoPlay='skipped';
-  } catch {s.autoPlay='unconfirmed';}
-  await record('auto-play',{chapterNumber,result:s.autoPlay});
-}
 async function checkAlarm() {
   await switchReady;
   if (masterOff) return;
@@ -575,7 +545,7 @@ async function checkAlarm() {
     const verifiedAt=Date.now();
     const documentChanged=!!state.playerToken && check.documentToken!==state.playerToken;
     if (state.mode==='playback') {
-      await initialPlay(state,player,check,verifiedAt);
+      await MediaController.observe(state,player,check,verifiedAt);
       state.observation=EndPolicy.observe(state,check,verifiedAt);
       if (!state.observation.final) {
         state.awaitingClose=false;

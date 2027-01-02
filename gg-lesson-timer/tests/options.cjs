@@ -40,3 +40,13 @@ test('playback status never invents a countdown or a duration',()=>{
  s.observation={status:'paused'};assert.match(LessonCore.describe(s),/일시정지/);
  assert.doesNotMatch(LessonCore.describe(s),/NaN|남은 시간|닫기까지/);
 });
+test('A01 muted startup is opt-in and storage failure restores the checkbox',async()=>{
+ const data={},mute={addEventListener:(k,fn)=>mute.change=fn},group={querySelectorAll:()=>[],addEventListener(){}};
+ const ctx=vm.createContext({document:{querySelector:k=>k==='fieldset'?group:k==='#muted-start'?mute:{}},chrome:{storage:{
+   local:{get:async()=>data,set:async patch=>{if(data.fail)throw Error();Object.assign(data,patch);}},
+   onChanged:{addListener(){}}}}});
+ for(const script of ['mode-settings.js','options.js']) vm.runInContext(read(script),ctx);
+ await new Promise(r=>setImmediate(r));assert.equal(mute.checked,false);
+ mute.checked=true;await mute.change();assert.equal(data.allowMutedStart,true);
+ data.fail=true;mute.checked=false;await mute.change();assert.equal(mute.checked,true);
+});

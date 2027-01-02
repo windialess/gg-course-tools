@@ -9,5 +9,8 @@
     if (normalize(value) !== value) throw Error('unknown lesson mode');
     await area.set({lessonMode:value});
   }
-  globalThis.LessonMode = { normalize, read, save };
+  async function readMuted(area=chrome.storage.local) {
+    return (await area.get(['allowMutedStart'])).allowMutedStart===true;
+  }
+  globalThis.LessonMode = { normalize, read, save, readMuted };
 })();
