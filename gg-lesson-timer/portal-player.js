@@ -6,7 +6,7 @@
       url.searchParams.get('method')==='popStartNew') return;
   const token=crypto.randomUUID();
   function probe(select) {
-    let playback={};
+    let playback={},target;
     let mediaCount=0, frameCount=0, ended=false, signal='player-not-found';
     const docs=[document];
     for (const doc of docs) {
@@ -20,7 +20,7 @@
         const rect=video.getBoundingClientRect();
         if (rect.width<240 || rect.height<135 || video.error || video.readyState<1) continue;
         mediaCount++;
-        select?.(video);
+        target=video;select?.(video);
         ended=video.ended===true;
         playback={...PlaybackObserver.inspect(video),paused:video.paused,currentTime:video.currentTime,duration:video.duration};
         signal='portal-video';
@@ -35,7 +35,7 @@
         } catch { /* Cross-origin frames cannot confirm playback. */ }
       }
     }
-    return {ok:mediaCount===1,signal,mediaCount,frameCount,ended,...(mediaCount===1?playback:{})};
+    return {ok:mediaCount===1,signal,mediaCount,frameCount,ended,navigation:globalThis.NavigationDetector?.scan(target).facts,...(mediaCount===1?playback:{})};
   }
   chrome.runtime.onMessage.addListener((message,_sender,respond)=>{
     if (message?.type==='REQUEST_PLAY')

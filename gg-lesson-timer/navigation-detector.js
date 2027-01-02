@@ -1,0 +1,69 @@
+// Only structural facts leave the isolated world. Never send button text,
+// page markup, source URLs, identifiers or element references to the worker.
+(() => {
+  const ids=new WeakMap();
+  let serial=0;
+  const attr=(el,k)=>el.getAttribute?.(k)||'';
+  const visible=el=>!!el.getClientRects?.().length && !el.closest?.('[hidden],[inert],[aria-hidden="true"]') &&
+    (!el.checkVisibility || el.checkVisibility({checkVisibilityCSS:true}));
+  const protectedAreas='dialog[open],[role="dialog"],[role="alertdialog"],.modal,.swal2-popup,.ui-dialog,.layerPopup,input[type=password],input[type=radio],input[type=checkbox][required],textarea[required],.quiz,.survey,[data-quiz],[data-exam],[data-survey]';
+  const excluded='form,aside,[role="menu"],[role="dialog"],.quiz,.survey,.exam,[data-quiz],[data-survey],[data-exam],.download,.related';
+  const local='[data-lesson-navigation],[data-page-navigation],.page-navigation,.page_navi,.page-nav,.paging,.pagination,.player-navigation,.learning-navigation,.btn-next-page,.next-page,[data-action="next-page"]';
+  const profiles=[
+    ['learning-module',u=>u.hostname==='smartlearning.hunet.co.kr' && /^\/LearningModule(?:\/|$)/i.test(u.pathname)],
+    ['hunet',u=>u.hostname.endsWith('.hunet.co.kr')],
+    ['portal',u=>u.hostname==='edu.gg.go.kr']
+  ];
+  const count=x=>/^\d{1,4}$/.test(x) && Number(x)>0?Number(x):0;
+  function pageInfo(doc) {
+    const pages=[];
+    for(const el of doc.querySelectorAll('[data-current-page][data-total-pages],.page-count,.page-num,.page-number,.page_info,[aria-label="페이지 정보"]')){
+      if(!visible(el) || el.closest?.(excluded))continue;
+      const m=/^\s*(\d{1,4})\s*(?:\/|of)\s*(\d{1,4})\s*$/i.exec(el.textContent||'');
+      const page=count(attr(el,'data-current-page')||m?.[1]);
+      const total=count(attr(el,'data-total-pages')||m?.[2]);
+      if(page && page<=total)pages.push({page,total,complete:attr(el,'data-page-complete')==='true'});
+    }
+    return pages;
+  }
+  function scan(media,top=document,href=location.href) {
+    const profile=profiles.find(([,matches])=>matches(new URL(href)))?.[0]||'generic';
+    const docs=[...new Set([top,media?.ownerDocument].filter(Boolean))];
+    const pages=docs.flatMap(pageInfo);
+    const {page=null,total=null,complete=false}=pages[0]||{};
+    const facts={profile,page,total,complete,kind:'none',count:0};
+    const result=(kind,button=null)=>{
+      if(button && !ids.has(button))ids.set(button,++serial);
+      return {facts:{...facts,kind,id:button?ids.get(button):null},button};
+    };
+    if (pages.some(p=>p.page!==page || p.total!==total)) return result('ambiguous');
+    if (docs.some(doc=>[...doc.querySelectorAll(protectedAreas)].some(visible))) return result('protected');
+    const candidates=[];
+    for(const doc of docs)for(const el of doc.querySelectorAll('button,a,[role="button"],[data-action="next-page"],.btn-next-page,.next-page')){
+      if(!visible(el) || el.closest?.(excluded))continue;
+      const labels=[attr(el,'aria-label'),attr(el,'title'),el.textContent||'',attr(el.querySelector?.('img')||{},'alt')]
+        .map(x=>x.replace(/[\s›»→▶▷>]+/g,'').toLowerCase()).filter(Boolean);
+      const scope=el.closest?.(local);
+      const explicit=attr(el,'data-action')==='next-page';
+      if(!explicit && !labels.some(t=>/^(다음(페이지|영상|화면|콘텐츠|학습)?|계속하기|next(page|video)?)$/.test(t)))continue;
+      if(labels.some(t=>/차시|강좌|시험|설문|평가|제출|인증|퀴즈|종료|수강|chapter|lesson|submit|quiz|survey|exam|login/.test(t)))continue;
+      const href=attr(el,'href').trim();
+      if(!/^(?:#|javascript:\s*(?:void\s*\(0\))?\s*;?)?$/i.test(href) ||
+         attr(el,'target') || el.hasAttribute?.('download') || el.form ||
+         /submit|reset/i.test(attr(el,'type')))continue;
+      const internal=explicit || (!!scope && (page!==null || labels.some(t=>/페이지|영상|화면|콘텐츠|page|video/.test(t)))) ||
+        (profile==='learning-module' && labels.some(t=>/^(다음|next|다음페이지|다음영상)$/.test(t)));
+      const disabled=el.disabled || el.hasAttribute?.('disabled') || el.closest?.('[aria-disabled="true"],.disabled,.is-disabled') ||
+        el.ownerDocument?.defaultView?.getComputedStyle?.(el)?.pointerEvents==='none';
+      candidates.push({el,internal,disabled});
+    }
+    facts.count=candidates.length;
+    if(candidates.length>1)return result('ambiguous');
+    if(!candidates.length)return result(page===null?'none':page===total?'last':'more');
+    const {el,internal,disabled}=candidates[0];
+    if(!internal)return result('ambiguous');
+    if(page && page===total)return result(disabled?'last':'ambiguous');
+    return result(disabled?'disabled':'next',el);
+  }
+  globalThis.NavigationDetector={scan};
+})();

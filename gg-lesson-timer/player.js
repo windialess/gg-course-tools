@@ -69,12 +69,18 @@
     if (controls && controls.getBoundingClientRect().width >= 200) return {ok:true, signal:'player-controls', mediaCount:0, frameCount:frames.length};
     return {ok:false, signal:'player-not-found', mediaCount:0, frameCount:frames.length};
   }
+  function snapshot(select) {
+    let media;
+    const data={...probe(),...inspectPlayback(el=>{media=el;select?.(el);})};
+    data.navigation=globalThis.NavigationDetector?.scan(media).facts;
+    return {...data,launchTag,documentToken:token};
+  }
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message?.type==='REQUEST_PLAY') {
-      const result=PlaybackObserver.request(message,token,select=>({...probe(),...inspectPlayback(select)}));
+      const result=PlaybackObserver.request(message,token,snapshot);
       return respond({result});
     }
-    if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(), ...inspectPlayback(), launchTag, documentToken:token});
+    if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond(snapshot());
   });
   let attempts = 0;
   async function report() {

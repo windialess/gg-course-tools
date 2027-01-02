@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GG 차시 도우미",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "휴넷과 인재개발원 과정에서 재생 또는 시간에 따라 차시 종료와 사이트 진도 확인을 지원합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -64,6 +64,7 @@
       "js": [
         "player-url.js",
         "core.js",
+        "navigation-detector.js",
         "playback-observer.js",
         "player.js"
       ],
@@ -100,13 +101,14 @@
         "https://edu.gg.go.kr/study/*"
       ],
       "js": [
+        "navigation-detector.js",
         "playback-observer.js",
         "portal-player.js"
       ],
       "run_at": "document_idle"
     }
   ],
-  "version_name": "0.6.3-preview",
+  "version_name": "0.6.4-preview",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvoR8m7ZA/QtWX1i2famtHItCQS5m0cZkPr1sMpv10j/Si4OkoPH+8bn9qiQjDYWCzLTIcSKLAsA5SSdgFnQvZOJ5DjPU99DyI9hicoCXIWF2O/WvBU1jHOBnU1Mkep4NpnKEGD3b4tP7ONNH19mjhdEUHsvyModbfZaQmyoHs73QWZCvlbsx/HSduYFpkoVhY6ccSaNFyNLAcAQwZsMgCNFsnRmlaCLscRJYIkDsAqppoVvxZio1Lr1xn06eBnVnleZ0C83mvXOKNFTMZ4ArwCcmkHIXs4NvCxA1LkhdszDuwPEAgQrgxiSR3pw83P9Cs+2sTsrUBn6TyHkfZw3lGwIDAQAB",
   "externally_connectable": {
     "ids": [

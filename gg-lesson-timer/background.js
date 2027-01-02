@@ -710,6 +710,7 @@ async function diagnosticReport(home=null) {
           unsupportedCount:Number.isInteger(d.unsupportedCount)?d.unsupportedCount:0
         } : {
           ok:!!d.ok,signal:d.signal,mediaCount:d.mediaCount||0,frameCount:d.frameCount||0,
+          navigation:LessonDiag.navigation(d.navigation),
           playback:PortalEnd.snapshot(d)||PlayerSession.playback(d)
         };
       } catch {report.probes[key]={message:'script-not-responding'};}
