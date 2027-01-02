@@ -19,6 +19,8 @@
   // Take two observations across a quiet interval. Playlist replacements,
   // resumed playback and unavailable probes invalidate the previous end.
   function candidate(s,c) {
+    if (s.content?.pending || !['none','last'].includes(s.content?.status??'none') ||
+        !['none','last'].includes(c?.navigation?.kind??'none')) return false;
     return !!(c?.ok && c.documentToken && c.documentToken===s.playerToken &&
       Number.isInteger(c.mediaId) && c.status==='ended' && c.ended===true &&
       ['last','single'].includes(c.segment) && Number.isFinite(c.duration) &&
@@ -27,12 +29,14 @@
   function unchanged(s,c) {
     const last=s.observation;
     return candidate(s,c) && last?.mediaId===c.mediaId && last.duration===c.duration &&
-      last.segment===c.segment && last.status==='ended';
+      last.segment===c.segment && last.status==='ended' &&
+      (last.page??null)===(c.navigation?.page??null) &&
+      (last.navigation??'none')===(c.navigation?.kind??'none');
   }
   function observe(s,c,now) {
     const status=['ended','playing','paused','error','buffering'].includes(c?.status) ? c.status : 'unknown';
     const since=candidate(s,c) ? (unchanged(s,c) ? s.observation.since ?? now : now) : null;
-    return {status,advanced:c?.advanced===true,muted:c?.muted===true,mediaId:c?.mediaId,segment:c?.segment,currentTime:c?.currentTime,
+    return {status,page:c?.navigation?.page??null,navigation:c?.navigation?.kind??'none',advanced:c?.advanced===true,muted:c?.muted===true,mediaId:c?.mediaId,segment:c?.segment,currentTime:c?.currentTime,
       duration:c?.duration,at:now,since,final:since!==null && now-since>=8000};
   }
   function eligible(s,now) {

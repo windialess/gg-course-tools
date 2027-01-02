@@ -1,4 +1,4 @@
-importScripts('mode-settings.js','media-controller.js','end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
+importScripts('mode-settings.js','media-controller.js','content-sequence.js','end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
 const KEY = 'lessonTimer';
 const HEARTBEAT = 'lesson-heartbeat';
 const DEADLINE = 'lesson-deadline';
@@ -288,6 +288,7 @@ async function openCurrent(state) {
   state.autoPlay=null;
   state.allowMuted=state.mode==='playback' && await LessonMode.readMuted();
   state.clipStartedAt=null;
+  state.content=null;
   const transitioning=state.index>0;
   state.creditUntil=null;
   state.awaitingClose=false;
@@ -521,7 +522,8 @@ async function checkAlarm() {
       }
     } catch {}
     if (check?.signal==='login') return pauseForLogin(state);
-    const valid=(check?.ok || PlayerSession.samePlayerShell(state,check)) && (!state.playerToken || !!check.documentToken) &&
+    const valid=(check?.ok || PlayerSession.samePlayerShell(state,check) ||
+      (state.mode==='playback' && state.content?.moves && ContentSequence.documentPage(check))) && (!state.playerToken || !!check.documentToken) &&
       (!(isNative(state) || state.mode==='playback') || state.playerToken===check.documentToken);
     if (!valid) {
       state.observation=null;
@@ -545,6 +547,7 @@ async function checkAlarm() {
     const verifiedAt=Date.now();
     const documentChanged=!!state.playerToken && check.documentToken!==state.playerToken;
     if (state.mode==='playback') {
+      await ContentSequence.observe(state,player,check,verifiedAt);
       await MediaController.observe(state,player,check,verifiedAt);
       state.observation=EndPolicy.observe(state,check,verifiedAt);
       if (!state.observation.final) {

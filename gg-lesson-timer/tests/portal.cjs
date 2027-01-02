@@ -58,7 +58,7 @@ function fixture({url=base,count=4,unknown=false,action,href,existing=false,part
     const context=vm.createContext({URL,location:{href:url},crypto:{randomUUID:()=> 'media-doc'},
       document:{addEventListener:noop,querySelector:()=>null,querySelectorAll:sel=>sel==='video'?[video]:[]},
       chrome:{runtime:{onMessage:{addListener:fn=>player=fn},sendMessage:async()=>{}}}});
-    scripts(context,['playback-observer.js','portal-player.js']);
+    scripts(context,['navigation-detector.js','playback-observer.js','portal-player.js']);
   };
   const background=vm.createContext({URL,Date,Intl,console,setTimeout,clearTimeout,chrome:{
     storage:{session:store(session),local:store(local)},
@@ -313,7 +313,7 @@ test('initial player scan retries without another click when video arrives late'
     setTimeout:(fn,ms)=>timers.push({fn,ms}),
     document:{addEventListener:noop,querySelector:()=>null,querySelectorAll:s=>s==='video'?[media]:[]},
     chrome:{runtime:{onMessage:listen,sendMessage:async msg=>signals.push(msg.type)}}});
-  scripts(context,['playback-observer.js','portal-player.js']);
+  scripts(context,['navigation-detector.js','playback-observer.js','portal-player.js']);
   assert.equal(timers[0].ms,1000);
   timers.shift().fn();
   media.readyState=2;

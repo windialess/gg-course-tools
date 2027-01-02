@@ -1,6 +1,15 @@
 // One reservation per play attempt. The page revalidates the exact media
 // before acting, including for the optional muted retry.
 const MediaController=(()=>{
+  function authorized(s,tab,c) {
+    if (masterOff || s.phase!=='waiting' || s.mode!=='playback' || !s.playerToken ||
+        c.documentToken!==s.playerToken || !tab || tab.id!==s.playerTab || tab.pendingUrl ||
+        s.run?.allComplete) return false;
+    if (isNative(s)) return !!nativePlayer(s,tab);
+    const p=s.run?.players.at(-1);
+    return !!(p && !p.credited && p.index===s.index && p.tag===c.launchTag &&
+              PlayerSession.matches(s,p,tab,true));
+  }
   async function observe(s,tab,c,now) {
     const chapterNumber=s.queue[s.index].number;
     if (s.autoPlay==='requested' || s.autoPlay==='muted-requested') {
@@ -12,16 +21,9 @@ const MediaController=(()=>{
     const muted=s.autoPlay==='blocked' && s.allowMuted && c.canMute===true;
     if (s.autoPlay && !muted) return;
     if (c.status==='playing' || c.status==='ended') {s.autoPlay='observed';return;}
-    if (masterOff || !c.ok || !(muted || c.canStart) || c.status!=='paused' ||
-        !Number.isInteger(c.mediaId) || !s.playerToken || c.documentToken!==s.playerToken ||
-        !tab || tab.pendingUrl || now-(s.clipStartedAt??s.startedAt)>60000 || s.run?.allComplete) return;
-    if (isNative(s)) {
-      if (!nativePlayer(s,tab)) return;
-    } else {
-      const p=s.run?.players.at(-1);
-      if (!p || p.credited || p.index!==s.index || p.tag!==c.launchTag ||
-          !PlayerSession.matches(s,p,tab,true)) return;
-    }
+    if (!authorized(s,tab,c) || !c.ok || !(muted || c.canStart) || c.status!=='paused' ||
+        !Number.isInteger(c.mediaId) || now-(s.clipStartedAt??s.startedAt)>60000 ||
+        c.navigation?.kind==='protected' || s.content?.pending) return;
     s.autoPlay=muted?'muted-requested':'requested';
     await write(s);
     if (masterOff) return;
@@ -32,5 +34,5 @@ const MediaController=(()=>{
     } catch {s.autoPlay='unconfirmed';}
     await record('auto-play',{chapterNumber,result:s.autoPlay});
   }
-  return {observe};
+  return {observe,authorized};
 })();

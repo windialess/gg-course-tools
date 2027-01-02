@@ -481,7 +481,7 @@ async function learningModule({reject,tag,timer=false,played=0,allowMuted=false}
   const ctx=vm.createContext({URL,location,document:doc,name:'lesson_timer_'+(tag??h.state().launchTag),
     crypto:{randomUUID:()=> 'private-token-20'},chrome:{runtime:{
       onMessage:{addListener:fn=>handler=fn},sendMessage:async m=>messages.push(m.type)}}});
-  for(const file of ['player-url.js','core.js','playback-observer.js','player.js'])
+  for(const file of ['player-url.js','core.js','navigation-detector.js','playback-observer.js','player.js'])
     vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),ctx,{filename:file});
   const call=(msg,opts)=>new Promise(resolve=>{
     if(msg.type==='REQUEST_PLAY')requests.push(opts);
@@ -571,4 +571,64 @@ test('A01 user pause or stop following denial cancels muted retry',async()=>{
    else events.pause({target:media});
    await h.tick(1);assert.equal(plays(),1);
  }
+});
+
+async function pages(count=3) {
+ const f=await learningModule(),{media,h}=f;
+ const doc=media.ownerDocument,query=doc.querySelectorAll;
+ let page=1,calls=0,sheet=false;
+ const marker={get textContent(){return page+' / '+count;},getClientRects:()=>[1],
+   getAttribute:k=>k==='data-page-complete' && sheet?'true':''};
+ const next={textContent:'다음',getClientRects:()=>[1],getAttribute:()=>'',click:()=>{calls++;}};
+ doc.querySelectorAll=sel=>sel.startsWith('button')?[next]:sel.startsWith('[data-current')?[marker]:
+   sheet && sel.startsWith('video')?[]:query(sel);
+ function move(n,text=false) {
+   page=n;sheet=text;next.disabled=n===count;
+   if (!sheet) Object.assign(media,{currentSrc:'clip'+n,ended:false,paused:true,currentTime:0,played:{length:0}});
+ }
+ function end(){Object.assign(media,{currentTime:311,paused:true,ended:true,played:{length:1}});}
+ move(1);await h.tick(1);
+ return {...f,next,calls:()=>calls,move,end};
+}
+test('A03/A04 three real content script segments, late credit and only one next lesson',async()=>{
+ const {h,end,move,calls,plays}=await pages();
+ for(let n=1;n<=3;n++) {
+   assert.equal(plays(),n);
+   end();await h.tick(1);await h.tick(2);assert.equal(calls(),n-1);
+   if(n===3)break;
+   await h.tick(1);assert.equal(calls(),n);
+   h.restart();await h.tick(31);assert.equal(calls(),n);assert.deepEqual(h.closed,[]);
+   move(n+1);await h.tick(1);
+ }
+ await h.tick(6);
+ assert.deepEqual(h.closed,[20]);assert.equal(h.state().phase,'verifying');assert.equal(h.state().index,0);
+ h.data.rows[0].complete=true;await h.tick(3);assert.equal(h.state().index,1);
+ assert.equal(h.state().content,null);
+});
+test('A04 explicitly completed intermediate reading page can move once',async()=>{
+ const {h,end,move,calls,plays}=await pages();
+ end();await h.tick(1);await h.tick(3);move(2,true);
+ await h.tick(1);await h.tick(3);await h.tick(3);
+ assert.equal(calls(),2);assert.deepEqual(h.closed,[]);
+ move(3);await h.tick(1);assert.equal(plays(),2);
+});
+test('A04 disabled, automatic site transition and delayed click never cause double advance',async()=>{
+ const {h,end,move,calls,plays,next}=await pages();
+ next.disabled=true;end();await h.tick(1);await h.tick(30);
+ assert.deepEqual(h.closed,[]);assert.equal(calls(),0);
+ next.disabled=false;await h.tick(1);
+ move(2);await h.tick(3);assert.equal(calls(),0);assert.equal(plays(),2);
+ end();await h.tick(1);await h.tick(4);await h.tick(90);assert.equal(calls(),1);
+ assert.deepEqual(h.closed,[]);
+});
+test('A07 global stop during the site transition grace interval cancels movement',async()=>{
+ const {h,end,calls}=await pages();
+ end();await h.tick(1);
+ await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
+ await h.tick(30);assert.equal(calls(),0);assert.deepEqual(h.closed,[]);
+});
+test('A06 newly revealed next button invalidates a pending final close',async()=>{
+ const h=await playingFixture();Object.assign(h.checks[20],endedClip);
+ await h.tick(1);h.checks[20].navigation={kind:'disabled'};
+ await h.tick(8);await h.watch(40);assert.deepEqual(h.closed,[]);
 });

@@ -38,6 +38,8 @@
     return {ok:mediaCount===1,signal,mediaCount,frameCount,ended,navigation:globalThis.NavigationDetector?.scan(target).facts,...(mediaCount===1?playback:{})};
   }
   chrome.runtime.onMessage.addListener((message,_sender,respond)=>{
+    if (message?.type==='NEXT_CONTENT')
+      return respond({result:NavigationDetector.advance(message,token,probe)});
     if (message?.type==='REQUEST_PLAY')
       return respond({result:PlaybackObserver.request(message,token,probe)});
     if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(),documentToken:token});

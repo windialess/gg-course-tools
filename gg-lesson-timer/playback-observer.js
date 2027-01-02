@@ -56,7 +56,7 @@
       media.paused ? 'paused' : media.readyState<3 ? 'buffering' : 'playing';
     const part=segment(media);
     const eligible=!touched.has(media) && !item.paused && status==='paused' &&
-      !media.ended && media.played?.length===0 && time<length && part==='single' &&
+      !media.ended && media.played?.length===0 && time<length && part!=='unknown' &&
       media.readyState>=1 && typeof media.play==='function';
     return {mediaId:item.id,status,segment:part,canStart:eligible && !item.attempted,
       canMute:eligible && item.result==='blocked' && !media.muted && media.tagName==='VIDEO',

@@ -65,5 +65,23 @@
     if(page && page===total)return result(disabled?'last':'ambiguous');
     return result(disabled?'disabled':'next',el);
   }
-  globalThis.NavigationDetector={scan};
+  const sent=new Set();
+  function advance(msg,token,read) {
+    if (!token || token!==msg.documentToken) return 'skipped';
+    let media;
+    const c=read(el=>{media=el;});
+    const {facts:n,button}=scan(media);
+    if (!button || n.kind!=='next' || n.id!==msg.buttonId ||
+        n.page!==msg.page || n.total!==msg.total || (c.mediaId??null)!==msg.mediaId) return 'skipped';
+    const video=c.ok && media && c.status==='ended' && c.ended===true &&
+      ['more','last','single'].includes(c.segment) && c.duration>0 && c.currentTime>=c.duration-0.25;
+    const sheet=!media && c.signal==='player-not-found' && c.mediaCount===0 && c.frameCount===0 &&
+      n.complete && n.page>0 && n.page<n.total;
+    const key=video?'m'+c.mediaId:'p'+n.page;
+    if (!(video || sheet) || sent.has(key) || typeof button.click!=='function') return 'skipped';
+    sent.add(key);
+    button.click();
+    return 'clicked';
+  }
+  globalThis.NavigationDetector={scan,advance};
 })();
