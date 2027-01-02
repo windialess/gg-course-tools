@@ -45,7 +45,7 @@
     }
     if (!item.id || item.src!==media.currentSrc) {
       if (item.src!==undefined && item.src!==media.currentSrc) touched.delete(media);
-      Object.assign(item,{attempted:false,paused:false,advanced:false,last:null,result:undefined});
+      Object.assign(item,{attempted:false,retried:false,paused:false,advanced:false,last:null,result:undefined});
       item.src=media.currentSrc;
       item.id=++sequence;
     }
@@ -66,8 +66,12 @@
     if (!token || message.documentToken!==token) return 'skipped';
     let target;
     const check=scan(media=>{target=media;});
-    const muted=message.muted===true;
-    if (!check.ok || !target || !(muted?check.canMute:check.canStart) || check.mediaId!==message.mediaId) return 'skipped';
+    const retry=message.type==='RECHECK_PLAY';
+    const muted=!retry && message.muted===true;
+    const eligible=retry ? check.status==='playing' && !check.ended && !check.paused &&
+      !target?.seeking && target?.currentTime===message.time && !seen.get(target)?.retried :
+      muted?check.canMute:check.canStart;
+    if (!check.ok || !target || !eligible || check.navigation?.kind==='protected' || check.mediaId!==message.mediaId) return 'skipped';
     if (target.checkVisibility && !target.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) return 'skipped';
     for (const doc of new Set([document,target.ownerDocument].filter(Boolean))) {
       if (doc.querySelector('input[type=password]') ||
@@ -75,6 +79,11 @@
             .some(el=>el.getClientRects().length)) return 'skipped';
     }
     const item=seen.get(target);
+    if (retry) {
+      item.retried=true;
+      try { Promise.resolve(target.play()).then(wake,wake); } catch {return 'skipped';}
+      return 'requested';
+    }
     item.attempted=true;
     item.result='pending';
     if (muted) target.muted=true;

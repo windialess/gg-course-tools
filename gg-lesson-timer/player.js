@@ -78,7 +78,7 @@
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message?.type==='NEXT_CONTENT')
       return respond({result:NavigationDetector.advance(message,token,snapshot)});
-    if (message?.type==='REQUEST_PLAY') {
+    if (message?.type==='REQUEST_PLAY' || message?.type==='RECHECK_PLAY') {
       const result=PlaybackObserver.request(message,token,snapshot);
       return respond({result});
     }

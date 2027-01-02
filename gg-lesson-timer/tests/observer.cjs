@@ -22,3 +22,15 @@ test('hidden queued media without a selected last item is ambiguous',()=>{
  const m={ownerDocument:{querySelectorAll:sel=>sel==='video, audio'?[{},{}]:[]}};
  assert.equal(probe(m).segment,'unknown');
 });
+test('A02 timeupdate verifies movement independently of play success and does not count a seek',()=>{
+ const vm=require('node:vm'),fs=require('node:fs'),events={};
+ const ctx=vm.createContext({chrome:{runtime:{sendMessage:async()=>{}}}});
+ vm.runInContext(fs.readFileSync(require.resolve('../playback-observer.js'),'utf8'),ctx);
+ const inspect=ctx.PlaybackObserver.inspect;
+ const m={paused:false,currentTime:0,duration:8,readyState:3,currentSrc:'a',played:{length:1},
+   addEventListener:(name,fn)=>events[name]=fn};
+ assert.equal(inspect(m).advanced,false);
+ events.timeupdate();events.seeking();m.currentTime=4;events.timeupdate();assert.equal(inspect(m).advanced,false);
+ m.currentTime=4.2;events.timeupdate();assert.equal(inspect(m).advanced,true);
+ m.currentSrc='b';assert.equal(inspect(m).advanced,false);
+});

@@ -40,7 +40,7 @@
   chrome.runtime.onMessage.addListener((message,_sender,respond)=>{
     if (message?.type==='NEXT_CONTENT')
       return respond({result:NavigationDetector.advance(message,token,probe)});
-    if (message?.type==='REQUEST_PLAY')
+    if (message?.type==='REQUEST_PLAY' || message?.type==='RECHECK_PLAY')
       return respond({result:PlaybackObserver.request(message,token,probe)});
     if (['CHECK_PLAYER','DIAG_PLAYER'].includes(message?.type)) respond({...probe(),documentToken:token});
   });

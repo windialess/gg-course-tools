@@ -632,3 +632,21 @@ test('A06 newly revealed next button invalidates a pending final close',async()=
  await h.tick(1);h.checks[20].navigation={kind:'disabled'};
  await h.tick(8);await h.watch(40);assert.deepEqual(h.closed,[]);
 });
+test('A02 stalled play requests a single recheck, resumes observation and respects manual pause',async()=>{
+ const {h,media,plays}=await learningModule();
+ await h.tick(1);media.currentTime=0.5;await h.tick(1);
+ await h.tick(5);assert.equal(plays(),1);
+ await h.tick(10);assert.equal(plays(),2);assert.equal((await h.report()).state.stalled,true);
+ h.restart();await h.tick(30);assert.equal(plays(),2);
+ media.currentTime=1;await h.tick(1);assert.equal((await h.report()).state.stalled,false);
+ media.paused=true;await h.tick(30);await h.tick(30);assert.equal(plays(),2);
+ assert.deepEqual(h.closed,[]);
+});
+test('A02 a live time change or user pause between probes cancels stale recovery',async()=>{
+ const {h,call,media,plays}=await learningModule();await h.tick(1);
+ const c=await call({type:'CHECK_PLAYER'});
+ const msg={type:'RECHECK_PLAY',mediaId:c.mediaId,documentToken:c.documentToken,time:0};
+ media.currentTime=1;assert.equal((await call(msg)).result,'skipped');
+ media.paused=true;assert.equal((await call({...msg,time:1})).result,'skipped');
+ assert.equal(plays(),1);
+});

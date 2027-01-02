@@ -31,6 +31,7 @@
     mode:state.mode==='playback'?'playback':'timer',
     contentMoves:state.content?.moves||0,
     contentStatus:['next','pending','last','more','none','ambiguous','protected','disabled'].includes(state.content?.status)?state.content.status:null,
+    stalled:state.playHealth?.stalled===true,
     advanced:state.observation?.advanced===true,
     autoPlay:['muted-requested','muted','muted-failed','requested','observed','started','blocked','failed','skipped','unconfirmed'].includes(state.autoPlay)?state.autoPlay:null,
     playbackState:['ended','playing','paused','buffering','error','unknown'].includes(state.observation?.status)?state.observation.status:null,

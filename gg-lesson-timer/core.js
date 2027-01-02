@@ -245,13 +245,23 @@
       const obs=state.observation;
       if (state.playerCheckFailures) return '강의창 연결을 다시 확인하고 있습니다.';
       if (state.awaitingClose) return '강의창 정리 중';
+      const prefix=row.number+'차시 · ';
+      const content=state.content?.status;
+      if (content==='pending') return prefix+'다음 화면으로 바뀌는지 확인 중';
+      if (content==='protected') return prefix+'강의창의 안내나 필요한 응답을 확인해 주세요.';
+      if (state.playHealth?.stalled) return prefix+'재생 시간이 멈춰 다시 확인 중';
+      if (obs?.status==='ended' || obs?.status==='unknown') {
+        if (content==='next') return prefix+'다음 콘텐츠 확인 중';
+        if (content==='disabled' || content==='more') return prefix+'다음 콘텐츠 대기 중';
+        if (content==='ambiguous') return prefix+'이동 버튼과 마지막 페이지를 다시 확인 중';
+      }
       const paused=({'muted-requested':'음소거로 재생 요청 중',
         'muted-failed':'음소거 재생도 시작할 수 없습니다. 강의창에서 재생을 눌러 주세요.',blocked:'자동 재생이 차단됐습니다. 강의창에서 재생을 눌러 주세요.',
         failed:'자동 재생 실패 · 강의창의 재생 버튼을 확인해 주세요.',
         requested:'재생 요청 중 · 시작되지 않으면 강의창에서 재생을 눌러 주세요.',
         unconfirmed:'재생 요청을 확인할 수 없습니다. 강의창을 확인해 주세요.'})[state.autoPlay] ||
         '일시정지 · 재생을 기다립니다.';
-      const label=({playing:obs?.muted && state.autoPlay==='muted'?'음소거 재생 중 · 강의창에서 소리를 켤 수 있습니다.':'학습 진행 중',paused,buffering:'영상 불러오는 중',
+      const label=({playing:obs?.muted && state.autoPlay==='muted'?'음소거 재생 중 · 강의창에서 소리를 켤 수 있습니다.':obs?.advanced===false?'재생 시간 확인 중':'학습 진행 중',paused,buffering:'영상 불러오는 중',
         error:'영상 연결 확인 중',ended:obs?.segment==='more'?'다음 영상 대기 중':'재생 종료 확인 중'})[obs?.status] || '재생 상태 확인 중';
       const stamp=n=>Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0');
       const time=Number.isFinite(obs?.currentTime) && Number.isFinite(obs.duration) && obs.duration>0

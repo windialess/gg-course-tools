@@ -139,6 +139,8 @@
         indicator.className=state.mode||'timer';
         indicator.textContent=mode+' · '+(state.queue?.[state.index]?.number??'–')+'차시 / 전체 '+data.rows.length+'차시';
         const obs=state.observation;
+        if (state.mode==='playback' && obs?.page && state.content?.total)
+          indicator.textContent+=' · '+obs.page+'/'+state.content.total+'쪽';
         if (state.mode==='playback' && state.phase==='waiting' && !state.creditUntil &&
             Number.isFinite(obs?.currentTime) && Number.isFinite(obs.duration) && obs.duration>0) {
           bar.max=obs.duration;bar.value=obs.currentTime;bar.hidden=false;

@@ -1,4 +1,4 @@
-importScripts('mode-settings.js','media-controller.js','content-sequence.js','end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
+importScripts('mode-settings.js','media-controller.js','content-sequence.js','playback-recovery.js','end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
 const KEY = 'lessonTimer';
 const HEARTBEAT = 'lesson-heartbeat';
 const DEADLINE = 'lesson-deadline';
@@ -289,6 +289,8 @@ async function openCurrent(state) {
   state.allowMuted=state.mode==='playback' && await LessonMode.readMuted();
   state.clipStartedAt=null;
   state.content=null;
+  state.playHealth=null;
+  state.retryMedia=null;
   const transitioning=state.index>0;
   state.creditUntil=null;
   state.awaitingClose=false;
@@ -549,6 +551,7 @@ async function checkAlarm() {
     if (state.mode==='playback') {
       await ContentSequence.observe(state,player,check,verifiedAt);
       await MediaController.observe(state,player,check,verifiedAt);
+      await PlaybackRecovery.observe(state,player,check,verifiedAt);
       state.observation=EndPolicy.observe(state,check,verifiedAt);
       if (!state.observation.final) {
         state.awaitingClose=false;
