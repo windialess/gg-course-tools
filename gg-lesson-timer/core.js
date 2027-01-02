@@ -255,7 +255,8 @@
         if (content==='disabled' || content==='more') return prefix+'다음 콘텐츠 대기 중';
         if (content==='ambiguous') return prefix+'이동 버튼과 마지막 페이지를 다시 확인 중';
       }
-      const paused=({'muted-requested':'음소거로 재생 요청 중',
+      const paused=({'control-requested':'플레이어 재생 버튼 응답 대기 중',
+        'muted-requested':'음소거로 재생 요청 중',
         'muted-failed':'음소거 재생도 시작할 수 없습니다. 강의창에서 재생을 눌러 주세요.',blocked:'자동 재생이 차단됐습니다. 강의창에서 재생을 눌러 주세요.',
         failed:'자동 재생 실패 · 강의창의 재생 버튼을 확인해 주세요.',
         requested:'재생 요청 중 · 시작되지 않으면 강의창에서 재생을 눌러 주세요.',

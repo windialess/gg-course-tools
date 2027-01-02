@@ -19,17 +19,18 @@ const MediaController=(()=>{
       await record('auto-play',{chapterNumber,result:s.autoPlay});
     }
     const muted=s.autoPlay==='blocked' && s.allowMuted && c.canMute===true;
-    if (s.autoPlay && !muted) return;
+    const control=s.autoPlay==='failed' && c.canControl===true;
+    if (s.autoPlay && !muted && !control) return;
     if (c.status==='playing' || c.status==='ended') {s.autoPlay='observed';return;}
-    if (!authorized(s,tab,c) || !c.ok || !(muted || c.canStart) || c.status!=='paused' ||
+    if (!authorized(s,tab,c) || !c.ok || !(control || muted || c.canStart) || c.status!=='paused' ||
         !Number.isInteger(c.mediaId) || now-(s.clipStartedAt??s.startedAt)>60000 ||
         c.navigation?.kind==='protected' || s.content?.pending) return;
-    s.autoPlay=muted?'muted-requested':'requested';
+    s.autoPlay=control?'control-requested':muted?'muted-requested':'requested';
     await write(s);
     if (masterOff) return;
     try {
       const reply=await messageTab(s.playerTab,{type:'REQUEST_PLAY',documentToken:s.playerToken,
-        mediaId:c.mediaId,muted:!!muted},s.playerDocument);
+        mediaId:c.mediaId,muted:!!muted,control},s.playerDocument);
       if (reply?.result!=='requested') s.autoPlay='skipped';
     } catch {s.autoPlay='unconfirmed';}
     await record('auto-play',{chapterNumber,result:s.autoPlay});

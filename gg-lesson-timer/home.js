@@ -15,7 +15,7 @@
     #current-mode{font-weight:600;color:#11664d}
     #current-mode.timer{color:#2158a1}
     #progress{width:100%;accent-color:#11664d}
-    </style><section aria-label="GG 차시 도우미"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>GG 차시 도우미 <small class="small">개발판</small></h2>
+    </style><section aria-label="GG 차시 도우미"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>GG 차시 도우미 <small class="small">0.7.0 개발판</small></h2>
     <div id="body"><p id="summary"></p><p id="current-mode"></p>
     <progress id="progress" hidden aria-label="영상 재생 위치"></progress>
     <p id="status" role="status"></p>

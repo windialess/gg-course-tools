@@ -25,6 +25,16 @@
     if (selected.length!==1) return 'unknown';
     return selected[0]===items.at(-1) ? 'last' : 'more';
   }
+  // After a non-permission failure only, allow one known play overlay in
+  // this exact player's container. Never search the whole page for "play".
+  function playControl(media) {
+    const shell=media.closest?.('.video-js,.plyr,.jwplayer');
+    if (!shell || shell.querySelectorAll('video,audio').length!==1) return null;
+    const controls=[...shell.querySelectorAll('button.vjs-big-play-button,button.plyr__control--overlaid[data-plyr="play"],.jw-display-icon-container .jw-icon-display')]
+      .filter(el=>el.getClientRects().length && !el.disabled && !el.closest('form,[aria-disabled="true"],[hidden],[inert]') &&
+        /^(play( video)?|재생|동영상 재생)$/i.test((el.getAttribute('aria-label')||el.title||el.textContent||'').trim()));
+    return controls.length===1?controls[0]:null;
+  }
   function inspect(media) {
     let item=seen.get(media);
     if (!item) {
@@ -59,6 +69,7 @@
       !media.ended && media.played?.length===0 && time<length && part!=='unknown' &&
       media.readyState>=1 && typeof media.play==='function';
     return {mediaId:item.id,status,segment:part,canStart:eligible && !item.attempted,
+      canControl:eligible && item.result==='failed' && !!playControl(media),
       canMute:eligible && item.result==='blocked' && !media.muted && media.tagName==='VIDEO',
       advanced:item.advanced,muted:!!media.muted,playResult:item.result};
   }
@@ -67,10 +78,11 @@
     let target;
     const check=scan(media=>{target=media;});
     const retry=message.type==='RECHECK_PLAY';
-    const muted=!retry && message.muted===true;
+    const control=!retry && message.control===true;
+    const muted=!control && !retry && message.muted===true;
     const eligible=retry ? check.status==='playing' && !check.ended && !check.paused &&
       !target?.seeking && target?.currentTime===message.time && !seen.get(target)?.retried :
-      muted?check.canMute:check.canStart;
+      control?check.canControl:muted?check.canMute:check.canStart;
     if (!check.ok || !target || !eligible || check.navigation?.kind==='protected' || check.mediaId!==message.mediaId) return 'skipped';
     if (target.checkVisibility && !target.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) return 'skipped';
     for (const doc of new Set([document,target.ownerDocument].filter(Boolean))) {
@@ -79,6 +91,13 @@
             .some(el=>el.getClientRects().length)) return 'skipped';
     }
     const item=seen.get(target);
+    if (control) {
+      const button=playControl(target);
+      if (!button) return 'skipped';
+      item.result='control-requested';
+      button.click();
+      return 'requested';
+    }
     if (retry) {
       item.retried=true;
       try { Promise.resolve(target.play()).then(wake,wake); } catch {return 'skipped';}

@@ -33,7 +33,7 @@
     contentStatus:['next','pending','last','more','none','ambiguous','protected','disabled'].includes(state.content?.status)?state.content.status:null,
     stalled:state.playHealth?.stalled===true,
     advanced:state.observation?.advanced===true,
-    autoPlay:['muted-requested','muted','muted-failed','requested','observed','started','blocked','failed','skipped','unconfirmed'].includes(state.autoPlay)?state.autoPlay:null,
+    autoPlay:['control-requested','muted-requested','muted','muted-failed','requested','observed','started','blocked','failed','skipped','unconfirmed'].includes(state.autoPlay)?state.autoPlay:null,
     playbackState:['ended','playing','paused','buffering','error','unknown'].includes(state.observation?.status)?state.observation.status:null,
     finalMediaConfirmed:state.observation?.final===true,
     nextCheckAt:state.run?.nextAt || state.nextCreditCheck || null,

@@ -16,6 +16,7 @@ const ContentSequence=(()=>{
     const newClip=media!==null && q.media!=null && q.media!==media;
     if (media!==null) {
       if (newClip) {
+        s.playHealth=null;
         s.autoPlay=null;
         s.clipStartedAt=now;
         s.observation=null;
@@ -38,7 +39,8 @@ const ContentSequence=(()=>{
     }
     // A numbered sequence cannot become a single clip merely because its
     // page marker temporarily disappeared. Previously used screens stay held.
-    if (page && n.total) q.total=n.total;
+    if (page && n.total && !q.total) q.total=n.total;
+    if (q.total && n.total && n.total!==q.total) {q.status='ambiguous';q.candidate=null;return;}
     if (q.total && !page || key && q.used.includes(key)) {
       q.status='ambiguous';q.candidate=null;return;
     }
@@ -52,7 +54,7 @@ const ContentSequence=(()=>{
       q.candidate=null;
       return;
     }
-    if (!MediaController.authorized(s,tab,c) || q.moves>=100) {q.status='ambiguous';return;}
+    if (!MediaController.authorized(s,tab,c) || q.moves>=100 || (q.skippedKey===key && q.skips>=2)) {q.status='ambiguous';return;}
     const identity=[key,n.id,page,n.total].join('/');
     if (q.candidate?.identity!==identity) {
       q.candidate={identity,since:now};
@@ -77,6 +79,8 @@ const ContentSequence=(()=>{
       if (reply?.result==='skipped') {
         // The renderer explicitly confirmed that it did not dispatch.
         result='skipped';q.moves--;q.pending=null;q.used.pop();
+        q.skips=q.skippedKey===key?q.skips+1:1;
+        q.skippedKey=key;
       }
     } catch { /* A missing reply cannot authorize another click. */ }
     await record('content-next',{chapterNumber:s.queue[s.index].number,count:q.moves,result});

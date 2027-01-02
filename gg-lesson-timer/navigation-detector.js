@@ -1,13 +1,13 @@
 // Only structural facts leave the isolated world. Never send button text,
 // page markup, source URLs, identifiers or element references to the worker.
 (() => {
-  const ids=new WeakMap();
+  const ids=new WeakMap(), locked=new WeakSet();
   let serial=0;
   const attr=(el,k)=>el.getAttribute?.(k)||'';
   const visible=el=>!!el.getClientRects?.().length && !el.closest?.('[hidden],[inert],[aria-hidden="true"]') &&
     (!el.checkVisibility || el.checkVisibility({checkVisibilityCSS:true}));
   const protectedAreas='dialog[open],[role="dialog"],[role="alertdialog"],.modal,.swal2-popup,.ui-dialog,.layerPopup,input[type=password],input[type=radio],input[type=checkbox][required],textarea[required],.quiz,.survey,[data-quiz],[data-exam],[data-survey]';
-  const excluded='form,aside,[role="menu"],[role="dialog"],.quiz,.survey,.exam,[data-quiz],[data-survey],[data-exam],.download,.related';
+  const excluded='form,aside,header,[role="menu"],[role="navigation"][aria-label*="강좌"],[role="dialog"],.quiz,.survey,.exam,[data-quiz],[data-survey],[data-exam],.download,.related';
   const local='[data-lesson-navigation],[data-page-navigation],.page-navigation,.page_navi,.page-nav,.paging,.pagination,.player-navigation,.learning-navigation,.btn-next-page,.next-page,[data-action="next-page"]';
   const profiles=[
     ['learning-module',u=>u.hostname==='smartlearning.hunet.co.kr' && /^\/LearningModule(?:\/|$)/i.test(u.pathname)],
@@ -36,6 +36,7 @@
       if(button && !ids.has(button))ids.set(button,++serial);
       return {facts:{...facts,kind,id:button?ids.get(button):null},button};
     };
+    if (/(?:quiz|survey|login|exam|submit|auth)(?:[./?_-]|$)/i.test(new URL(href).pathname)) return result('protected');
     if (pages.some(p=>p.page!==page || p.total!==total)) return result('ambiguous');
     if (docs.some(doc=>[...doc.querySelectorAll(protectedAreas)].some(visible))) return result('protected');
     const candidates=[];
@@ -52,10 +53,11 @@
          attr(el,'target') || el.hasAttribute?.('download') || el.form ||
          /submit|reset/i.test(attr(el,'type')))continue;
       const internal=explicit || (!!scope && (page!==null || labels.some(t=>/페이지|영상|화면|콘텐츠|page|video/.test(t)))) ||
-        (profile==='learning-module' && labels.some(t=>/^(다음|next|다음페이지|다음영상)$/.test(t)));
+        (profile==='learning-module' && (page || scope || locked.has(el)) && labels.some(t=>/^(다음|next|다음페이지|다음영상)$/.test(t)));
       const disabled=el.disabled || el.hasAttribute?.('disabled') || el.closest?.('[aria-disabled="true"],.disabled,.is-disabled') ||
         el.ownerDocument?.defaultView?.getComputedStyle?.(el)?.pointerEvents==='none';
-      candidates.push({el,internal,disabled});
+      if (disabled && profile==='learning-module') locked.add(el);
+      candidates.push({el,internal:internal || (profile==='learning-module' && locked.has(el)),disabled});
     }
     facts.count=candidates.length;
     if(candidates.length>1)return result('ambiguous');

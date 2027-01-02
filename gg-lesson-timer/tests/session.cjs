@@ -650,3 +650,25 @@ test('A02 a live time change or user pause between probes cancels stale recovery
  media.paused=true;assert.equal((await call({...msg,time:1})).result,'skipped');
  assert.equal(plays(),1);
 });
+test('A01 only a recognized control can recover a non-permission failure once',async()=>{
+ for(const reject of ['NotAllowedError','NotSupportedError']){
+  const {h,media,plays}=await learningModule({reject});
+  let taps=0;
+  const control={getClientRects:()=>[1],closest:()=>null,getAttribute:()=> 'Play Video',click:()=>taps++};
+  media.closest=()=>({querySelectorAll:sel=>sel==='video,audio'?[media]:[control]});
+  await h.tick(1);await h.tick(1);await h.tick(1);h.restart();await h.tick(30);
+  assert.equal(taps,reject==='NotAllowedError'?0:1);
+  assert.equal(plays(),1);
+ }
+});
+test('A05 replaced button or protected overlay between request and response cancels the action',async()=>{
+ const f=await pages();f.end();
+ const c=await f.call({type:'CHECK_PLAYER'});
+ const msg={type:'NEXT_CONTENT',documentToken:c.documentToken,buttonId:c.navigation.id,mediaId:c.mediaId,page:1,total:3};
+ const doc=f.media.ownerDocument,q=doc.querySelectorAll;
+ doc.querySelectorAll=sel=>sel.startsWith('dialog')?[f.next]:q(sel);
+ assert.equal((await f.call(msg)).result,'skipped');
+ doc.querySelectorAll=sel=>sel.startsWith('button')?[{...f.next}]:q(sel);
+ assert.equal((await f.call(msg)).result,'skipped');
+ assert.equal(f.calls(),0);
+});

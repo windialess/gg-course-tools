@@ -11,7 +11,8 @@ test('A05 LearningModule navigation is read-only and disabled, enabled and ambig
  const el=button();el.disabled=true;assert.equal(scan([el]).kind,'disabled');
  el.disabled=false;assert.equal(scan([el]).kind,'next');
  assert.equal(scan([el,button()]).kind,'ambiguous');
- assert.equal(scan([el],[],[],'https://edu.gg.go.kr/study/player.do').kind,'ambiguous');
+ assert.equal(scan([button()],[],[],'https://edu.gg.go.kr/study/player.do').kind,'ambiguous');
+ assert.equal(scan([button()]).kind,'ambiguous');
  assert.equal(scan([button('',{'aria-label':'다음 페이지','data-action':'next-page'})]).kind,'next');
 });
 test('A05 excludes assessments, links, other lessons and protected dialog pages',()=>{
