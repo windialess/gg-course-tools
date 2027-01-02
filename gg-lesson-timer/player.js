@@ -8,8 +8,6 @@
   const token = crypto.randomUUID();
   const launchTag=/^lesson_timer_([a-f0-9]{32})$/.exec(globalThis.name)?.[1];
   let reported = false;
-  const mediaIds = new WeakMap();
-  let nextMediaId = 0;
   function inspectPlayback() {
     const documents = [document];
     const visibleMedia = [];
@@ -31,8 +29,7 @@
     }
     if (visibleMedia.length!==1) return {};
     const media=visibleMedia[0];
-    if (!mediaIds.has(media)) mediaIds.set(media, ++nextMediaId);
-    return {mediaId:mediaIds.get(media),ended:media.ended===true,paused:media.paused===true,
+    return {...PlaybackObserver.inspect(media),ended:media.ended===true,paused:media.paused===true,
       currentTime:media.currentTime,duration:media.duration};
   }
   const knownFrames = new Set(['/Study/Module/Main.aspx','/Mov/Player/Default.aspx','/Study/Mov/JWplayer.aspx']);

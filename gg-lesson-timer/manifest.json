@@ -64,6 +64,7 @@
       "js": [
         "player-url.js",
         "core.js",
+        "playback-observer.js",
         "player.js"
       ],
       "run_at": "document_idle",
@@ -99,6 +100,7 @@
         "https://edu.gg.go.kr/study/*"
       ],
       "js": [
+        "playback-observer.js",
         "portal-player.js"
       ],
       "run_at": "document_idle"

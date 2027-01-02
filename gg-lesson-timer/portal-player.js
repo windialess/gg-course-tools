@@ -5,8 +5,6 @@
   if (url.origin!=='https://edu.gg.go.kr' || !url.pathname.startsWith('/study/') ||
       url.searchParams.get('method')==='popStartNew') return;
   const token=crypto.randomUUID();
-  const ids=new WeakMap();
-  let sequence=0;
   function probe() {
     let playback={};
     let mediaCount=0, frameCount=0, ended=false, signal='player-not-found';
@@ -23,8 +21,7 @@
         if (rect.width<240 || rect.height<135 || video.error || video.readyState<1) continue;
         mediaCount++;
         ended=video.ended===true;
-        if (!ids.has(video)) ids.set(video,++sequence);
-        playback={mediaId:ids.get(video),paused:video.paused,currentTime:video.currentTime,duration:video.duration};
+        playback={...PlaybackObserver.inspect(video),paused:video.paused,currentTime:video.currentTime,duration:video.duration};
         signal='portal-video';
       }
       for (const frame of doc.querySelectorAll('iframe,frame')) {
