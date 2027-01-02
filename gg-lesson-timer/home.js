@@ -12,8 +12,12 @@
     h2{margin:0 0 8px;font-size:18px} #summary{color:#15549e;font-weight:600}
     #fold{float:right;padding:2px 7px;font-size:12px;background:white;color:#344663}
     section.folded{width:auto;padding:10px} .folded h2{display:inline;margin-right:12px;font-size:14px} p{margin:8px 0} select,button{font:inherit;border-radius:8px;padding:9px;border:1px solid #ccd3df} select{width:100%;margin:8px 0;background:white} button{cursor:pointer;background:#245bd5;color:#fff} #stop{background:#fff;color:#9d2235}.secondary{margin-top:6px;background:#eef3fe;color:#1b4ab7}.secondary:disabled{opacity:.5} button:disabled{opacity:.45;cursor:default}.small{color:#576477;font-size:12px} #status{min-height:42px;white-space:pre-line}
-    </style><section aria-label="차시 이동 타이머"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>차시 이동 타이머 <small class="small">v0.6.1 연속 진행</small></h2>
-    <div id="body"><p id="summary"></p><p class="small"><strong>자동 시작 켜짐</strong> · 실행 방법을 확인한 차시만 시작합니다.</p>
+    #current-mode{font-weight:600;color:#11664d}
+    #current-mode.timer{color:#2158a1}
+    #progress{width:100%;accent-color:#11664d}
+    </style><section aria-label="GG 차시 도우미"><button id="fold" aria-expanded="true" aria-controls="body">접기</button><h2>GG 차시 도우미 <small class="small">개발판</small></h2>
+    <div id="body"><p id="summary"></p><p id="current-mode"></p>
+    <progress id="progress" hidden aria-label="영상 재생 위치"></progress>
     <p id="status" role="status"></p>
     <details id="manual-start" hidden><summary>고급 설정 · 직접 시작</summary>
       <label for="lesson">수동으로 시작할 차시</label><select id="lesson"></select>
@@ -103,10 +107,15 @@
   }
   function render(current) {
     try {
+      const indicator=shadow.querySelector('#current-mode');
+      const bar=shadow.querySelector('#progress');
+      bar.hidden=true;
+      indicator.textContent=masterOff?'':'자동 시작 켜짐';
+      indicator.className='';
       if (masterOff) {
         recoveryAt=0;autoStartAttempted=true;parked='skipped';
         stop.hidden=manualStart.hidden=true;start.disabled=stop.disabled=true;
-        summary.textContent='전체 자동화 종료'; status.textContent='클리커에서 감시 주기를 선택하면 다시 탐색합니다.';
+        summary.textContent='전체 자동화 종료'; status.textContent='학습 매니저에서 감시 주기를 선택하면 다시 탐색합니다.';
         publish('skipped');return;
       }
       const data = current || snapshot();
@@ -125,6 +134,16 @@
       }
       const running = LessonCore.active(state);
       const sameCourse = !!state && state.fingerprint === data.fingerprint;
+      if (running && sameCourse) {
+        const mode=state.mode==='playback'?'재생 연동':'시간 연동';
+        indicator.className=state.mode||'timer';
+        indicator.textContent=mode+' · '+(state.queue?.[state.index]?.number??'–')+'차시 / 전체 '+data.rows.length+'차시';
+        const obs=state.observation;
+        if (state.mode==='playback' && state.phase==='waiting' && !state.creditUntil &&
+            Number.isFinite(obs?.currentTime) && Number.isFinite(obs.duration) && obs.duration>0) {
+          bar.max=obs.duration;bar.value=obs.currentTime;bar.hidden=false;
+        }
+      }
       const gate=notice();
       let flow='ready';
       if (gate==='login') flow='login';
@@ -175,9 +194,9 @@
           ? '과정 홈의 오늘 완료 차시 수가 표시된 한도에 도달했습니다. 내일 다시 확인할 수 있습니다.'
           : '이 강좌에 학습 제한 안내가 표시되어 오늘 자동 진행을 중지했습니다.';
         else if (starting) detail = '강의창을 열고 있습니다…';
-        else if (running && !sameCourse) detail = '다른 강좌에서 차시 타이머가 실행 중입니다.';
+        else if (running && !sameCourse) detail = '다른 강좌에서 차시 도우미가 실행 중입니다.';
         else if (firstPending?.manualOnly && !running && !sameCourse) detail = firstPending.number + '차시를 선택하고 아래 수동 시작을 직접 눌러 주세요. 해당 차시의 학습하기 버튼을 한 번 누릅니다.';
-        else if (firstPending?.reason === 'launch' && !running) detail = firstPending.number + '차시의 실행 방식을 확인할 수 없습니다. 해당 차시 옆 학습하기를 직접 눌러 주세요. 타이머는 대기합니다.';
+        else if (firstPending?.reason === 'launch' && !running) detail = firstPending.number + '차시의 실행 방식을 확인할 수 없습니다. 해당 차시 옆 학습하기를 직접 눌러 주세요. 차시 도우미는 대기합니다.';
         else if (sameCourse) detail = LessonCore.describe(state);
         else if (firstPending?.unsupported) detail = firstPending.number + '차시의 버튼 또는 기준시간을 확인할 수 없습니다. 과정 화면을 확인해 주세요.';
         else if (!available.length) detail = '미완료 차시가 없습니다.';

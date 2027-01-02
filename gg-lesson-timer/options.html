@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GG 차시 도우미 · 옵션</title>
+<link rel="stylesheet" href="ui.css">
+<script defer src="mode-settings.js"></script>
+<script defer src="options.js"></script>
+</head>
+<body class="options">
+<main>
+  <p class="brand">GG 차시 도우미</p>
+  <h1>차시 전환 설정</h1>
+  <fieldset disabled>
+    <legend>차시 전환 방식</legend>
+    <label>
+      <input type="radio" name="mode" value="playback">
+      <span><strong>재생 연동</strong> <small>기본</small>
+      <span>영상 재생이 끝난 뒤 강의창을 닫고 사이트에서 완료 여부를 확인합니다.</span></span>
+    </label>
+    <label>
+      <input type="radio" name="mode" value="timer">
+      <span><strong>시간 연동</strong>
+      <span>학습기준시간에 10초를 더한 뒤 재생 중이거나 일시정지 상태여도 강의창을 닫을 수 있습니다. 사이트에 저장되지 않은 진도는 사라질 수 있습니다.</span></span>
+    </label>
+  </fieldset>
+  <p id="result" role="status">설정을 읽고 있습니다.</p>
+</main>
+</body>
+</html>

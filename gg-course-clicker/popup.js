@@ -195,7 +195,7 @@ async function applySettings({ enabled, intervalMinutes, resumeIncomplete, autoC
       startNow: enabled === true && intervalMinutes !== undefined
     });
     if (!res?.ok) $('error').textContent = res?.error || '설정 저장 실패';
-    if (res?.linked===false) $('error').textContent='타이머 연결을 확인하지 못했습니다. 타이머 상태를 확인하세요.';
+    if (res?.linked===false) $('error').textContent='차시 도우미 연결을 확인하지 못했습니다. 차시 도우미 상태를 확인하세요.';
     await refresh();
   } catch (error) {
     $('error').textContent = error.message;
@@ -229,7 +229,7 @@ $('tryOnce').addEventListener('click', async () => {
   } finally { $('tryOnce').disabled = false; }
 });
 $('reset').addEventListener('click', async () => {
-  if (!confirm('자동으로 시작한 강좌의 추적만 초기화하시겠습니까?\n실제 강의실과 기존 타이머가 모두 안전한 상태인지 확인한 경우에만 진행하세요.')) return;
+  if (!confirm('자동으로 시작한 강좌의 추적만 초기화하시겠습니까?\n실제 강의실과 기존 차시 도우미가 모두 안전한 상태인지 확인한 경우에만 진행하세요.')) return;
   $('error').textContent = '';
   const res = await request('RESET_TRACKING');
   if (!res?.ok) $('error').textContent = res?.error || '초기화 실패';

@@ -3,10 +3,10 @@
 const waits = {
   transitioning:'다음 차시가 열리기를 기다립니다.',
   finishing:'마지막 차시 종료를 확인하고 있습니다.',
-  cleaning:'타이머가 이번 실행의 강의창을 정리하고 있습니다.',
+  cleaning:'차시 도우미가 이번 실행의 강의창을 정리하고 있습니다.',
   verifying:'과정 홈의 진도 반영을 기다립니다.',
   cleanup_blocked:'정리하지 못한 창이 있습니다. 저장 여부를 확인하고 남은 강의창을 닫아 주세요.',
-  stale:'타이머 연결이 끊겼습니다. 현재 강의창을 확인한 후 과정 홈을 다시 열어 주세요.',
+  stale:'차시 도우미 연결이 끊겼습니다. 현재 강의창을 확인한 후 과정 홈을 다시 열어 주세요.',
   stopped:'직접 중지한 과정입니다. 과정 홈에서 수동 시작하거나 해당 홈을 닫아 주세요.'
 };
 export const mustWait = flow => Object.hasOwn(waits,flow) ||

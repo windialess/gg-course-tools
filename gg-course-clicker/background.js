@@ -895,7 +895,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         await chrome.storage.local.set({settings:next,automationOff:true});
         const linked=await control.signal(false);
         await syncAlarm();
-        await setStatus(state,'OFF',linked?'전체 자동화를 종료했습니다.':'클리커 종료 · 타이머 연결을 확인하지 못했습니다.');
+        await setStatus(state,'OFF',linked?'전체 자동화를 종료했습니다.':'매니저 종료 · 차시 도우미 연결을 확인하지 못했습니다.');
         return {ok:true,linked};
       }
       // Apply before saving: denied permissions must not appear as working mode.

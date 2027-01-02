@@ -241,6 +241,17 @@
     if (state.phase==='cleaning') return state.message || '이번 실행에서 연 강의창을 정리하고 있습니다.';
     if (state.phase==='verifying') return state.message || '과정 홈에서 실제 진도 반영을 확인하고 있습니다.';
     if (state.creditUntil) return row.number+'차시 완료 내역이 반영되기를 기다리고 있습니다.';
+    if (state.phase==='waiting' && state.mode==='playback') {
+      const obs=state.observation;
+      if (state.playerCheckFailures) return '강의창 연결을 다시 확인하고 있습니다.';
+      if (state.awaitingClose) return '강의창 정리 중';
+      const label=({playing:'학습 진행 중',paused:'일시정지 · 재생을 기다립니다.',buffering:'영상 불러오는 중',
+        error:'영상 연결 확인 중',ended:obs?.segment==='more'?'다음 영상 대기 중':'재생 종료 확인 중'})[obs?.status] || '재생 상태 확인 중';
+      const stamp=n=>Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0');
+      const time=Number.isFinite(obs?.currentTime) && Number.isFinite(obs.duration) && obs.duration>0
+        ? '\n'+stamp(obs.currentTime)+' / '+stamp(obs.duration) : '';
+      return row.number+'차시 · '+label+time;
+    }
     if (state.phase === 'waiting' && row?.native && state.awaitingClose) {
       const messages={
         closing:'기준시간이 지나 강의창을 닫고 진도를 확인합니다.',

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "GG 학습 클리커 (연속 진행 v2)",
-  "short_name": "GG 클리커",
+  "name": "GG 학습 매니저",
+  "short_name": "GG 학습 매니저",
   "description": "학습목록 감시, 완료 후 다음 강좌 연결, 설문 안내 확인 및 일일 한도 건너뛰기를 지원합니다.",
   "version": "0.30.1",
   "version_name": "0.30.1-preview",
@@ -23,7 +23,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "GG 학습 클리커",
+    "default_title": "GG 학습 매니저",
     "default_popup": "popup.html"
   },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA89L9xOt1mOFA3orOQ0+cl+u+xElwHV5UuQr8LBAZk3qKj29XXZb6lYu6qqK5rw0vRwVxHBA2oTt9pVcu6yaqtnLWEzIrt55y0pRvuOhTP9EiADAjDWwRX6oo1alIIJHJOZ2utyRrYmAqwzrGKzc5d8hjaNS3sbv9lTdIXMQod63LjXq+TxBlP7lSYL9anyVjJp91saImdHBQrU1hhVbTZNxpamJmmTg2B6gWIZjvfi91Xh1/dgsuz+8iGqvYmuLBrFwSS3OfQdPITnzbdd0+3y/ccjG9+ibX53YN2D7tUnpY+pFeURWehm+nkF5jLgFMznIAmX8d8FIZdbPeMkJF/wIDAQAB",

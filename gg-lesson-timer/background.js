@@ -222,7 +222,7 @@ async function notifyEnd(state,test=false) {
   try {
     await chrome.notifications.create(test?'lesson-timer-test':'lesson-timer-finished',{
       type:'basic',iconUrl:chrome.runtime.getURL('notification.png'),
-      title:test?'차시 타이머 알림 테스트':state.courseEnd===false?'이번 학습 예약 종료':'마지막 차시 타이머 종료',
+      title:test?'GG 차시 도우미 알림 테스트':state.courseEnd===false?'이번 학습 예약 종료':'마지막 차시 종료',
       message:test?'완료 시 이 알림이 표시됩니다. 소리는 운영체제 설정을 따릅니다.':`${state.title}\n${state.queue[state.index].number}차시 기준시간이 지났습니다. 과정 홈에서 실제 완료 여부를 확인하세요.`,
       requireInteraction:true,silent:false
     });return {ok:true};
@@ -632,17 +632,18 @@ async function homeContext(sender) {
 }
 async function popupStatus(sender) {
   await switchReady;
-  if (masterOff) return {detail:'전체 자동화 종료 · 클리커에서 감시 주기를 선택하면 재개합니다.'};
+  if (masterOff) return {masterOff:true,detail:'학습 매니저에서 감시 주기를 선택하면 재개합니다.'};
   const home=await homeContext(sender);
   const state=await read();
   const running=LessonCore.active(state);
   const same=home?.fingerprint && state?.fingerprint===home.fingerprint;
   if (home?.ambiguous) return {detail:'여러 과정 홈이 열려 있습니다. 확인할 과정의 패널을 열어 주세요.'};
   if (home) return {
-    detail:home.summary+'\n'+(running && !same ? '다른 강좌에서 타이머가 실행 중입니다.' : home.detail),
+    mode:running && same ? state.mode : null,
+    detail:home.summary+'\n'+(running && !same ? '다른 강좌에서 차시 도우미가 실행 중입니다.' : home.detail),
     stopKey:running && same ? state.fingerprint : null
   };
-  return running ? {detail:'실행 중인 타이머\n'+LessonCore.describe(state),stopKey:state.fingerprint}
+  return running ? {mode:state.mode,detail:'현재 학습\n'+LessonCore.describe(state),stopKey:state.fingerprint}
     : {detail:'학습목록에서 강좌를 열어 주세요. 과정 홈에서 자동 시작을 확인합니다.'};
 }
 async function diagnosticReport(home=null) {

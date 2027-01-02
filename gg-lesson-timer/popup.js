@@ -6,8 +6,11 @@ async function refresh() {
   try {
     const reply=await chrome.runtime.sendMessage({type:'POPUP_STATUS'});
     document.querySelector('#status').textContent=reply.detail;
+    document.querySelector('#automatic').textContent=reply.masterOff?'전체 자동화 종료':'자동 시작 켜짐';
+    document.querySelector('#status').dataset.mode=reply.mode||'';
     stopKey=reply.stopKey;
   } catch {
+    document.querySelector('#automatic').textContent='연결 확인 중';
     stopKey=null;
     document.querySelector('#status').textContent='확장 프로그램과 연결할 수 없습니다.';
   } finally {

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "차시 이동 타이머 (연속 진행 v2)",
+  "name": "GG 차시 도우미",
   "version": "0.6.1",
-  "description": "휴넷과 경기도인재개발원 과정 홈에서 차시를 확인하고 지원하는 강의창에 타이머를 연결합니다.",
+  "description": "휴넷과 인재개발원 과정에서 재생 또는 시간에 따라 차시 종료와 사이트 진도 확인을 지원합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
     "webNavigation",
@@ -19,7 +19,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "차시 이동 타이머 · 상태 확인",
+    "default_title": "GG 차시 도우미",
     "default_popup": "popup.html"
   },
   "content_scripts": [
@@ -112,5 +112,7 @@
     "ids": [
       "dplebacahapdghfkdigmelkmpdacaanm"
     ]
-  }
+  },
+  "short_name": "GG 차시 도우미",
+  "options_page": "options.html"
 }
