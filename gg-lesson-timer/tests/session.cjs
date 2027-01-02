@@ -7,7 +7,7 @@ const root=path.join(__dirname,'..');
 function harness(count=4, legacy=false) {
   let now=1700000000000, ctx;
   class Clock extends Date {constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}}
-  const session={},local={},listeners={},alarms=new Map(),closed=[],checks={},fail=new Set();
+  const session={},local={lessonMode:'timer'},listeners={},alarms=new Map(),closed=[],checks={},fail=new Set();
   const event=name=>({addListener:fn=>listeners[name]=fn});
   const area=obj=>({
     get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,structuredClone(obj[k])])),
@@ -383,4 +383,10 @@ for(const mode of ['changed','stop','failed','loading','login','navigation'])tes
  if(mode==='stop')await new Promise(resolve=>h.listeners.external({type:'MONITOR_SWITCH',enabled:false},{id:'paired'},resolve));
  await h.watch(30);
  assert.deepEqual(h.closed,['failed','loading'].includes(mode)?[20]:[]);
+});
+test('choice is fixed before opening and carried across worker restarts until the next lesson',async()=>{
+ const h=harness(2);await h.start();h.local.lessonMode='playback';await h.open();h.restart();
+ assert.equal(h.state().mode,'timer');
+ h.data.rows[0].complete=true;await h.tick();
+ assert.equal(h.state().index,1);assert.equal(h.state().mode,'playback');
 });

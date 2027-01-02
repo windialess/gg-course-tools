@@ -39,7 +39,7 @@ function fixture({url=base,count=4,unknown=false,action,href,existing=false,part
   doc.documentElement={append:panel=>{doc.panel=panel;}};
   const tab={id:5,url};
   const session={lessonTimer:{phase:'stopped',fingerprint:'prior',stopReason:'daily-limit',message:'이전 강좌 한도'}};
-  const local={};
+  const local={lessonMode:'timer'};
   const store=obj=>({
     get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,obj[k]])),
     set:async values=>Object.assign(obj,values),remove:async k=>{delete obj[k];}

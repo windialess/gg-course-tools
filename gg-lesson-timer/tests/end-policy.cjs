@@ -12,3 +12,23 @@ test('clock policy does not treat retry or credit timers as lesson deadlines',()
   assert.equal(EndPolicy.decide({...s,creditUntil:1},dueAt),'inactive');
   assert.equal(EndPolicy.cleanupAt(s,{deadline:dueAt-1000}),341000);
 });
+
+require('../mode-settings.js');
+test('options persist, malformed mode defaults to playback and failed saves reject',async()=>{
+  const data={};
+  const area={get:async()=>data,set:async entry=>Object.assign(data,entry)};
+  assert.equal(await LessonMode.read(area),'playback');
+  data.lessonMode='other';
+  assert.equal(await LessonMode.read(area),'playback');
+  await LessonMode.save('timer',area);
+  assert.equal(await LessonMode.read(area),'timer');
+  await assert.rejects(LessonMode.save('unknown',area));
+  await assert.rejects(LessonMode.save('playback',{set:async()=>{throw Error('storage');}}));
+  assert.equal(await LessonMode.read(area),'timer');
+});
+test('only a confirmed final segment is eligible for playback closure',()=>{
+  for(const status of ['playing','paused','buffering','unknown','error'])
+    assert.equal(EndPolicy.playback({status,final:true}),'wait');
+  assert.equal(EndPolicy.playback({status:'ended'}),'recheck');
+  assert.equal(EndPolicy.playback({status:'ended',final:true}),'playback-ended');
+});

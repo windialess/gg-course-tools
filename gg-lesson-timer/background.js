@@ -1,4 +1,4 @@
-importScripts('end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
+importScripts('mode-settings.js','end-policy.js','player-url.js', 'core.js', 'diagnostics.js', 'player-session.js', 'settlement.js', 'recovery.js', 'portal-end.js', 'hunet-sequence.js','cleanup-watch.js');
 const KEY = 'lessonTimer';
 const HEARTBEAT = 'lesson-heartbeat';
 const DEADLINE = 'lesson-deadline';
@@ -296,6 +296,8 @@ async function openCurrent(state) {
     }
   }
   if (state.run) state.launchTag=crypto.randomUUID().replaceAll('-','');
+  state.mode=await LessonMode.read();
+  state.observation=null;
   state.phase='opening';state.openedAt=Date.now();
   state.transition=transitioning ? {checks:0, waitSeconds:60, recheckIntervalSeconds:30, maxChecks:TRANSITION_RECHECKS} : null;
   state.dueAt=state.openedAt+(transitioning ? TRANSITION_WAIT_MS : OPEN_TIMEOUT);

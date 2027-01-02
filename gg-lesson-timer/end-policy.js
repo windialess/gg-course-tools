@@ -10,5 +10,9 @@
     if (!Number.isFinite(player.deadline)) return null;
     return Math.max(s.dueAt || 0, player.deadline) + 30000;
   }
-  globalThis.EndPolicy = { deadline, decide, cleanupAt };
+  function playback(observation) {
+    if (!observation || observation.status !== 'ended') return 'wait';
+    return observation.final === true ? 'playback-ended' : 'recheck';
+  }
+  globalThis.EndPolicy = { deadline, decide, cleanupAt, playback };
 })();
